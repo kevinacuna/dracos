@@ -8,14 +8,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -205,24 +204,40 @@ fun ProductGrid(
     products: List<ProductItem>,
     onProductClick: (ProductItem) -> Unit,
     modifier: Modifier = Modifier,
+    columns: Int = 2,
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 140.dp),
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        userScrollEnabled = false,
     ) {
-        items(products, key = { it.id }) { product ->
-            ProductGridItem(product = product, onClick = { onProductClick(product) })
+        products.chunked(columns).forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                row.forEach { product ->
+                    ProductGridItem(
+                        product = product,
+                        onClick = { onProductClick(product) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                repeat(columns - row.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
         }
     }
 }
 
 @Composable
-fun ProductGridItem(product: ProductItem, onClick: () -> Unit) {
+fun ProductGridItem(
+    product: ProductItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Card(
-        modifier = Modifier
+        modifier = modifier
             .aspectRatio(1f)
             .clickable(onClick = onClick),
     ) {
