@@ -1,5 +1,6 @@
 ﻿package com.dracos.domain.repository
 
+import android.content.Intent
 import com.dracos.domain.model.CatalogNode
 import com.dracos.domain.model.ProductItem
 import com.dracos.domain.model.SyncResult
@@ -21,7 +22,8 @@ interface SyncRepository {
 }
 
 interface AuthRepository {
-    suspend fun getAccessToken(): Result<String>
-    suspend fun signIn(): Result<Unit>
     fun isSignedIn(): Boolean
+    suspend fun getAccessToken(): Result<String>
+    fun createSignInIntent(): Intent
+    fun completeSignInFromIntent(data: Intent?): Result<Unit>
 }

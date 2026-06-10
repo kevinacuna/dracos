@@ -1,14 +1,15 @@
 ﻿package com.dracos.data.auth
 
 import android.content.Context
+import android.content.Intent
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.dracos.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -25,28 +26,31 @@ class AuthRepositoryImpl @Inject constructor(
         GoogleSignIn.getClient(context, gso)
     }
 
-    override fun isSignedIn(): Boolean =
-        GoogleSignIn.getLastSignedInAccount(context) != null
+    override fun isSignedIn(): Boolean {
+        val account = GoogleSignIn.getLastSignedInAccount(context) ?: return false
+        return GoogleSignIn.hasPermissions(account, Scope(DRIVE_READONLY_SCOPE))
+    }
 
-    override suspend fun signIn(): Result<Unit> = runCatching {
-        val account = GoogleSignIn.getLastSignedInAccount(context)
-            ?: throw IllegalStateException("Launch sign-in intent from UI first")
-        requireGranted(account)
+    override fun createSignInIntent(): Intent = signInClient.signInIntent
+
+    override fun completeSignInFromIntent(data: Intent?): Result<Unit> = runCatching {
+        if (data == null) throw IllegalStateException("Sign-in cancelled")
+        val task = GoogleSignIn.getSignedInAccountFromIntent(data)
+        val account = task.getResult(ApiException::class.java)
+        requireDriveScope(account)
     }
 
     override suspend fun getAccessToken(): Result<String> = runCatching {
         val account = GoogleSignIn.getLastSignedInAccount(context)
             ?: throw IllegalStateException("Not signed in")
-        val token = com.google.android.gms.auth.GoogleAuthUtil
+        requireDriveScope(account)
+        com.google.android.gms.auth.GoogleAuthUtil
             .getToken(context, account.account, "oauth2:$DRIVE_READONLY_SCOPE")
-        token
     }
 
-    fun getSignInClient(): GoogleSignInClient = signInClient
-
-    private fun requireGranted(account: GoogleSignInAccount) {
+    private fun requireDriveScope(account: GoogleSignInAccount) {
         val granted = GoogleSignIn.hasPermissions(account, Scope(DRIVE_READONLY_SCOPE))
-        if (!granted) throw SecurityException("Drive scope not granted")
+        if (!granted) throw SecurityException("Google Drive access was not granted")
     }
 
     companion object {

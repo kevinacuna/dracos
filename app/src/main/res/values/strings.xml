@@ -1,4 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Dracos</string>
+    <string name="sign_in_subtitle">Sign in with Google to sync your printable design catalog from Drive.</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
 </resources>

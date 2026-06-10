@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
-import com.dracos.presentation.navigation.DracosNavHost
 import com.dracos.presentation.theme.DracosTheme
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -23,7 +22,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    DracosNavHost()
+                    DracosApp()
                 }
             }
         }

@@ -7,24 +7,76 @@ Offline-first Android catalog for printable designs synced from Google Drive.
 1. Open this folder in **Android Studio**.
 2. Copy the environment template and set your Drive folder ID:
 
+   ```powershell
+   # Windows PowerShell
+   Copy-Item .env.example .env
+   ```
+
    ```bash
    # macOS / Linux / Git Bash
    cp .env.example .env
    ```
 
-   ```powershell
-   # Windows PowerShell
-   Copy-Item .env.example .env
-   ```
    Edit `.env`:
    ```properties
    DRIVE_ROOT_FOLDER_ID=your_google_drive_folder_id
    ```
 3. Complete [Google Drive & OAuth setup](#google-drive--oauth-setup) below.
 4. Add GLB models under `app/src/main/assets/models/` (see README there).
-5. Sync Gradle and run on API 26+.
+5. Create an emulator (or connect a device) and **Run** the app.
+6. Tap **Sign in with Google**, grant Drive access, then browse the catalog.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for sync algorithm, ID generation, retry strategy, and performance notes.
+
+## Run the app (step by step)
+
+### 1. Install tools
+
+- [Android Studio](https://developer.android.com/studio) (recent version)
+- Android SDK **API 35** (installed via SDK Manager)
+- Emulator system image with **Google Play** (for Google Sign-In)
+
+### 2. Open and sync the project
+
+1. **File → Open** → select this `dracos` folder.
+2. Wait for Gradle sync. If it fails, create `.env` first (step 3) and sync again.
+
+### 3. Configure `.env`
+
+```properties
+DRIVE_ROOT_FOLDER_ID=your_folder_id_here
+```
+
+Get the ID from your Drive folder URL: `https://drive.google.com/drive/folders/FOLDER_ID`
+
+### 4. Prepare Google Drive content
+
+Create a folder structure with at least one image file:
+
+```
+Your Root Folder/
+└── Cups/
+    └── Summer/
+        └── test_design.png
+```
+
+Use the account you will sign in with on the device/emulator.
+
+### 5. Google Cloud OAuth
+
+See [Google Drive & OAuth setup](#google-drive--oauth-setup). Required: Drive API enabled, Android OAuth client for package `com.dracos` with your debug SHA-1.
+
+### 6. (Optional) 3D models
+
+Add GLB files to `app/src/main/assets/models/` (`cup.glb`, `shirt.glb`, `pencil.glb`, `generic.glb`) for the product detail 3D preview.
+
+### 7. Run
+
+1. **Device Manager** → create/start an emulator with Google Play.
+2. Click **Run** ▶.
+3. On first launch → **Sign in with Google** → allow Drive read access.
+4. Catalog syncs automatically; tap folders to browse, tap a design for detail view.
+5. Use the **refresh** icon in the top bar to sync again manually.
 
 ## Google Drive & OAuth setup
 
@@ -42,10 +94,12 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for sync algorithm, ID generation, retr
 4. Package name: `com.dracos`
 5. SHA-1 certificate fingerprint (debug keystore):
 
-   ```bash
+   ```powershell
    # Windows (PowerShell)
    keytool -list -v -keystore "$env:USERPROFILE\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android
+   ```
 
+   ```bash
    # macOS / Linux
    keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
    ```
@@ -64,8 +118,9 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for sync algorithm, ID generation, retr
 
 ### 4. First launch
 
-- The app requests `drive.readonly` scope on sign-in.
-- After sign-in, sync runs in the background (and on a 15-minute schedule).
+- The app shows a **Sign in with Google** screen before the catalog.
+- After sign-in, sync runs automatically (and on a 15-minute background schedule).
+- Pull to refresh via the top-bar sync icon anytime.
 
 ## Environment variables
 
