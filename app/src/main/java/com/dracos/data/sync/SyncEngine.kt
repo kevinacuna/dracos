@@ -2,6 +2,7 @@
 
 import com.dracos.BuildConfig
 import com.dracos.data.local.DesignFileStorage
+import com.dracos.data.local.ModelFileStorage
 import com.dracos.data.local.dao.CatalogNodeDao
 import com.dracos.data.local.dao.ProductDao
 import com.dracos.data.local.dao.SyncQueueDao
@@ -21,6 +22,7 @@ import com.dracos.domain.model.SyncResult
 import com.dracos.domain.repository.AuthRepository
 import com.dracos.domain.util.DriveFolderId
 import com.dracos.domain.util.ProductIdGenerator
+import com.dracos.domain.util.ProductModelResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -50,6 +52,8 @@ class SyncEngine @Inject constructor(
     private val syncStateDao: SyncStateDao,
     private val syncQueueDao: SyncQueueDao,
     private val fileStorage: DesignFileStorage,
+    private val modelFileStorage: ModelFileStorage,
+    private val productModelResolver: ProductModelResolver,
 ) {
     suspend fun syncIncremental(): Result<SyncResult> = withContext(Dispatchers.IO) {
         val tokenResult = authRepository.getAccessToken()
@@ -129,13 +133,20 @@ class SyncEngine @Inject constructor(
     ): SyncResult {
         val snapshot = driveRemote.fetchAllUnderRoot(accessToken, rootId).getOrThrow()
         val tree = FolderTreeBuilder.build(snapshot.rootFolderId, snapshot.files)
+        val nodesWithModels = syncCategoryModels(
+            accessToken = accessToken,
+            rootId = rootId,
+            nodes = tree.nodes,
+            files = snapshot.files,
+        )
+        val categoryModelPaths = categoryModelPathByName(nodesWithModels)
 
         val now = System.currentTimeMillis()
-        catalogNodeDao.upsertAll(tree.nodes.map { it.copy(syncedAt = now) })
+        catalogNodeDao.upsertAll(nodesWithModels.map { it.copy(syncedAt = now) })
 
         val products = tree.imageFiles.map { file ->
             val existing = productDao.getByDriveFileId(file.id)
-            buildProductEntity(file, tree.pathByDriveId, existing)
+            buildProductEntity(file, tree.pathByDriveId, categoryModelPaths, existing)
         }
         productDao.upsertAll(products)
 
@@ -146,7 +157,7 @@ class SyncEngine @Inject constructor(
             productDao.getByDriveFileId(row.driveFileId)?.localPath?.let { fileStorage.deleteDesign(it) }
         }
         productDao.deleteNotIn(activeFileIds.ifEmpty { listOf("__none__") })
-        catalogNodeDao.deleteNotIn(tree.nodes.map { it.driveId }.ifEmpty { listOf("__none__") })
+        catalogNodeDao.deleteNotIn(nodesWithModels.map { it.driveId }.ifEmpty { listOf("__none__") })
         refreshFolderCounts()
 
         val downloadQueue = products
@@ -204,9 +215,20 @@ class SyncEngine @Inject constructor(
                 continue
             }
             val file = change.file ?: continue
+            if (file.isCategoryModel) {
+                val parentId = file.parents?.firstOrNull() ?: continue
+                val node = catalogNodeDao.getByDriveId(parentId) ?: continue
+                if (node.parentDriveId != rootId) continue
+                val localPath = downloadCategoryModel(accessToken, parentId, file.id)
+                catalogNodeDao.upsertAll(listOf(node.copy(modelLocalPath = localPath)))
+                updateProductsForCategory(node.name, localPath)
+                added++
+                continue
+            }
             if (!file.isFolder) continue
 
             val path = resolvePath(file, rootId)
+            val existingNode = catalogNodeDao.getByDriveId(file.id)
             catalogNodeDao.upsertAll(
                 listOf(
                     CatalogNodeEntity(
@@ -218,6 +240,7 @@ class SyncEngine @Inject constructor(
                         modifiedTime = file.parseModifiedTimeMillis(),
                         childCount = 0,
                         productCount = 0,
+                        modelLocalPath = existingNode?.modelLocalPath,
                         syncedAt = System.currentTimeMillis(),
                     ),
                 ),
@@ -236,6 +259,7 @@ class SyncEngine @Inject constructor(
             val existing = productDao.getByDriveFileId(file.id)
             val remoteModified = file.parseModifiedTimeMillis()
 
+            val modelFields = resolveModelFields(path, categoryModelPathByName(catalogNodeDao.getAllNodes()))
             val entity = ProductEntity(
                 productId = productId,
                 driveFileId = file.id,
@@ -252,6 +276,8 @@ class SyncEngine @Inject constructor(
                     DownloadState.PENDING.name
                 },
                 productType = ProductType.fromPath(path).name,
+                modelAsset = modelFields.first,
+                modelLocalPath = modelFields.second,
                 syncedAt = System.currentTimeMillis(),
             )
             productDao.upsertAll(listOf(entity))
@@ -324,6 +350,8 @@ class SyncEngine @Inject constructor(
                         thumbnailPath = product.thumbnailPath,
                         downloadState = DownloadState.DOWNLOADING,
                         productType = ProductType.valueOf(product.productType),
+                        modelAsset = product.modelAsset,
+                        modelLocalPath = product.modelLocalPath,
                     ),
                     downloadResult.getOrThrow(),
                 )
@@ -344,9 +372,79 @@ class SyncEngine @Inject constructor(
         return errors
     }
 
+    private suspend fun syncCategoryModels(
+        accessToken: String,
+        rootId: String,
+        nodes: List<CatalogNodeEntity>,
+        files: List<DriveFile>,
+    ): List<CatalogNodeEntity> {
+        val categoryIds = nodes.filter { it.parentDriveId == rootId }.map { it.driveId }.toSet()
+        val modelFilesByCategory = files
+            .filter { it.isCategoryModel && it.parents?.firstOrNull() in categoryIds }
+            .associateBy { it.parents!!.first() }
+
+        return nodes.map { node ->
+            if (node.parentDriveId != rootId) return@map node
+            val modelFile = modelFilesByCategory[node.driveId]
+            if (modelFile == null) {
+                modelFileStorage.deleteCategoryModel(node.driveId)
+                node.copy(modelLocalPath = null)
+            } else {
+                val localPath = downloadCategoryModel(accessToken, node.driveId, modelFile.id)
+                node.copy(modelLocalPath = localPath)
+            }
+        }
+    }
+
+    private suspend fun downloadCategoryModel(
+        accessToken: String,
+        categoryDriveId: String,
+        driveFileId: String,
+    ): String? {
+        val download = driveRemote.downloadFile(accessToken, driveFileId)
+        if (download.isFailure) {
+            return modelFileStorage.getCategoryModelPath(categoryDriveId)
+        }
+        return modelFileStorage
+            .saveCategoryModel(categoryDriveId, download.getOrThrow())
+            .absolutePath
+    }
+
+    private fun categoryModelPathByName(nodes: List<CatalogNodeEntity>): Map<String, String?> =
+        nodes
+            .filter { it.parentDriveId != null && it.depth == 0 }
+            .associate { it.name.uppercase() to it.modelLocalPath }
+
+    private fun resolveModelFields(
+        fullPath: String,
+        categoryModelPaths: Map<String, String?>,
+    ): Pair<String, String?> {
+        val categoryName = productModelResolver.categoryName(fullPath)?.uppercase()
+        val modelAsset = productModelResolver.resolveAssetFromPath(fullPath)
+        val modelLocalPath = categoryName?.let { categoryModelPaths[it] }
+        return modelAsset to modelLocalPath
+    }
+
+    private suspend fun updateProductsForCategory(categoryName: String, modelLocalPath: String?) {
+        val prefix = "$categoryName/"
+        val matching = productDao.getAllWithFullPathPrefix(prefix)
+        if (matching.isEmpty()) return
+        val modelAsset = productModelResolver.resolveAsset(categoryName)
+        productDao.upsertAll(
+            matching.map { product ->
+                product.copy(
+                    modelAsset = modelAsset,
+                    modelLocalPath = modelLocalPath,
+                    syncedAt = System.currentTimeMillis(),
+                )
+            },
+        )
+    }
+
     private fun buildProductEntity(
         file: DriveFile,
         pathByDriveId: Map<String, String>,
+        categoryModelPaths: Map<String, String?>,
         existing: ProductEntity? = null,
     ): ProductEntity {
         val parentId = file.parents?.firstOrNull().orEmpty()
@@ -359,6 +457,8 @@ class SyncEngine @Inject constructor(
         val isCached = existing != null &&
             existing.modifiedTime >= remoteModified &&
             localFileExists
+
+        val modelFields = resolveModelFields(fullPath, categoryModelPaths)
 
         return ProductEntity(
             productId = ProductIdGenerator.generate(folders, file.name),
@@ -375,6 +475,8 @@ class SyncEngine @Inject constructor(
                 else -> DownloadState.PENDING.name
             },
             productType = ProductType.fromPath(fullPath).name,
+            modelAsset = modelFields.first,
+            modelLocalPath = modelFields.second,
             syncedAt = System.currentTimeMillis(),
         )
     }
@@ -458,6 +560,7 @@ object FolderTreeBuilder {
                 modifiedTime = folder.parseModifiedTimeMillis(),
                 childCount = childCounts[folder.id] ?: 0,
                 productCount = productCounts[folder.id] ?: 0,
+                modelLocalPath = null,
                 syncedAt = System.currentTimeMillis(),
             )
         }

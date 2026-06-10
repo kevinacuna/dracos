@@ -31,6 +31,8 @@ fun ProductEntity.toDomain(): ProductItem = ProductItem(
     thumbnailPath = thumbnailPath,
     downloadState = DownloadState.valueOf(downloadState),
     productType = ProductType.valueOf(productType),
+    modelAsset = modelAsset,
+    modelLocalPath = modelLocalPath,
 )
 
 fun ProductItem.toEntity(syncedAt: Long = System.currentTimeMillis()): ProductEntity = ProductEntity(
@@ -45,6 +47,8 @@ fun ProductItem.toEntity(syncedAt: Long = System.currentTimeMillis()): ProductEn
     thumbnailPath = thumbnailPath,
     downloadState = downloadState.name,
     productType = productType.name,
+    modelAsset = modelAsset,
+    modelLocalPath = modelLocalPath,
     syncedAt = syncedAt,
 )
 

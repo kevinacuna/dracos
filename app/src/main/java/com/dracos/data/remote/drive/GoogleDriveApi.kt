@@ -28,9 +28,11 @@ data class DriveFile(
 ) {
     val isFolder: Boolean get() = mimeType == MIME_FOLDER
     val isImage: Boolean get() = mimeType.startsWith("image/")
+    val isCategoryModel: Boolean get() = name.equals(CATEGORY_MODEL_NAME, ignoreCase = true)
 
     companion object {
         const val MIME_FOLDER = "application/vnd.google-apps.folder"
+        const val CATEGORY_MODEL_NAME = "model.glb"
     }
 }
 

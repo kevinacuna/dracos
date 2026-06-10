@@ -1,0 +1,15 @@
+{
+  "TAZAS": "models/cup.glb",
+  "TAZA": "models/cup.glb",
+  "CUPS": "models/cup.glb",
+  "CUP": "models/cup.glb",
+  "CAMISAS": "models/shirt.glb",
+  "CAMISA": "models/shirt.glb",
+  "SHIRTS": "models/shirt.glb",
+  "SHIRT": "models/shirt.glb",
+  "LAPICES": "models/generic.glb",
+  "LAPIZ": "models/generic.glb",
+  "PENCILS": "models/generic.glb",
+  "PENCIL": "models/generic.glb",
+  "OTROS": "models/generic.glb"
+}

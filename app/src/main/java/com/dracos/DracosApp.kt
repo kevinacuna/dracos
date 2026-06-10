@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.dracos.domain.repository.SyncRepository
+import com.google.android.filament.utils.Utils
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,7 @@ class DracosApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        Utils.init()
         appScope.launch {
             syncRepository.scheduleBackgroundSync()
         }

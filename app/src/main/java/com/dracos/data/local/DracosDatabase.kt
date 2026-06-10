@@ -18,7 +18,7 @@ import com.dracos.data.local.entity.SyncStateEntity
         SyncStateEntity::class,
         SyncQueueEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class DracosDatabase : RoomDatabase() {

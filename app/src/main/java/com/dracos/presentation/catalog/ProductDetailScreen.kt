@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -53,6 +55,7 @@ fun ProductDetailScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
         ) {
             if (product != null) {
@@ -68,7 +71,7 @@ fun ProductDetailScreen(
                     )
                 }
                 Product3DPreview(
-                    modelAssetPath = product.productType.modelAsset,
+                    modelSource = product.resolvedModelSource(),
                     textureFilePath = product.localPath,
                     modifier = Modifier
                         .fillMaxWidth()

@@ -85,6 +85,7 @@ class GoogleDriveRemoteDataSource @Inject constructor(
                     change.removed -> change.fileId in knownFolderIds
                     file == null -> false
                     file.isFolder -> isUnderRoot(file, rootFolderId, knownFolderIds)
+                    file.isCategoryModel -> file.parents?.any { it in knownFolderIds } == true
                     file.isImage -> file.parents?.any { it in knownFolderIds || it == rootFolderId } == true
                     else -> false
                 }

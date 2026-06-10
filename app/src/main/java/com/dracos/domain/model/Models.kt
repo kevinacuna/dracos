@@ -31,7 +31,20 @@ data class ProductItem(
     val thumbnailPath: String?,
     val downloadState: DownloadState,
     val productType: ProductType,
-)
+    val modelAsset: String = ProductType.GENERIC.modelAsset,
+    val modelLocalPath: String? = null,
+) {
+    fun resolvedModelSource(): ResolvedModelSource {
+        val local = modelLocalPath?.takeIf { java.io.File(it).exists() }
+        if (local != null) return ResolvedModelSource.Local(local)
+        return ResolvedModelSource.Asset(modelAsset)
+    }
+}
+
+sealed interface ResolvedModelSource {
+    data class Asset(val path: String) : ResolvedModelSource
+    data class Local(val path: String) : ResolvedModelSource
+}
 
 enum class DownloadState {
     PENDING,
@@ -50,11 +63,17 @@ enum class ProductType(val modelAsset: String) {
     companion object {
         fun fromPath(path: String): ProductType = when {
             path.contains("/cups", ignoreCase = true) ||
-                path.contains("/cup", ignoreCase = true) -> CUP
+                path.contains("/cup", ignoreCase = true) ||
+                path.contains("/tazas", ignoreCase = true) ||
+                path.contains("/taza", ignoreCase = true) -> CUP
             path.contains("/shirts", ignoreCase = true) ||
-                path.contains("/shirt", ignoreCase = true) -> SHIRT
+                path.contains("/shirt", ignoreCase = true) ||
+                path.contains("/camisas", ignoreCase = true) ||
+                path.contains("/camisa", ignoreCase = true) -> SHIRT
             path.contains("/pencils", ignoreCase = true) ||
-                path.contains("/pencil", ignoreCase = true) -> PENCIL
+                path.contains("/pencil", ignoreCase = true) ||
+                path.contains("/lapices", ignoreCase = true) ||
+                path.contains("/lapiz", ignoreCase = true) -> PENCIL
             else -> GENERIC
         }
     }

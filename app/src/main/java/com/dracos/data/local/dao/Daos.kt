@@ -46,6 +46,9 @@ interface ProductDao {
     @Query("SELECT * FROM products WHERE driveFileId = :driveFileId LIMIT 1")
     suspend fun getByDriveFileId(driveFileId: String): ProductEntity?
 
+    @Query("SELECT * FROM products WHERE fullPath LIKE :prefix || '%'")
+    suspend fun getAllWithFullPathPrefix(prefix: String): List<ProductEntity>
+
     @Query("SELECT driveFileId, modifiedTime FROM products")
     suspend fun getAllDriveIdsWithModifiedTime(): List<DriveModifiedTime>
 

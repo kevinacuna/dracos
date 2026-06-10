@@ -19,9 +19,9 @@ object TextureMapper {
         modelViewer: ModelViewer,
         bitmap: Bitmap,
     ) {
-        val texture = createTextureFromBitmap(engine, bitmap)
         val instance = modelViewer.asset?.instance?.materialInstances?.firstOrNull() ?: return
-        setBaseColorMap(instance, texture)
+        val texture = createTextureFromBitmap(engine, bitmap)
+        runCatching { setBaseColorMap(instance, texture) }
     }
 
     private fun createTextureFromBitmap(engine: Engine, bitmap: Bitmap): Texture {

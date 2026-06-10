@@ -20,6 +20,7 @@ data class CatalogNodeEntity(
     val modifiedTime: Long,
     val childCount: Int,
     val productCount: Int,
+    val modelLocalPath: String? = null,
     val syncedAt: Long,
 )
 
@@ -44,6 +45,8 @@ data class ProductEntity(
     val thumbnailPath: String?,
     val downloadState: String,
     val productType: String,
+    val modelAsset: String = "models/generic.glb",
+    val modelLocalPath: String? = null,
     val syncedAt: Long,
 )
 
