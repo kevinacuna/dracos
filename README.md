@@ -95,14 +95,16 @@ Add GLB files to `app/src/main/assets/models/` (`cup.glb`, `shirt.glb`, `pencil.
 5. SHA-1 certificate fingerprint (debug keystore):
 
    ```powershell
-   # Windows (PowerShell)
-   keytool -list -v -keystore "$env:USERPROFILE\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android
+   # Windows (PowerShell) — finds keytool via Android Studio / JAVA_HOME
+   .\scripts\get-debug-sha1.ps1
    ```
 
    ```bash
    # macOS / Linux
    keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
    ```
+
+   If the debug keystore does not exist yet, run the app once from Android Studio (or use the Windows script above, which creates it).
 
    Copy the **SHA-1** line into the Android OAuth client.
 
