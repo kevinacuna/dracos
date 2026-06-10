@@ -1,46 +1,111 @@
-# Gradle files
+# Gradle
 .gradle/
-build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+.gradle-user/
+gradle-app.setting
 
-# Local configuration file (sdk path, etc)
+# Kotlin
+.kotlin/
+*.class
+
+# Local configuration (SDK path, machine-specific settings)
 local.properties
+*.properties.bak
 
 # Environment / secrets
 .env
 .env.local
 .env.*.local
 !.env.example
+*.pem
+*.p12
+signing.properties
+keystore.properties
 
 # Cursor IDE (agent state, local rules, caches)
 .cursor/
 
-# Log/OS Files
+# VS Code / Fleet (local editor state)
+.vscode/
+.fleet/
+
+# Log files
 *.log
+logs/
+
+# OS files
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
 Thumbs.db
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
 
-# Android Studio generated files and folders
-captures/
-.externalNativeBuild/
-.cxx/
-*.aab
-*.apk
-output-metadata.json
-
-# IntelliJ
+# Android Studio / IntelliJ
 *.iml
+*.ipr
+*.iws
 .idea/
+!/.idea/codeStyles/
+!/.idea/inspectionProfiles/
+!/.idea/runConfigurations/
+!/.idea/scopes/
 misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
+atlassian-ide-plugin.xml
+.navigation/
+
+# Android build outputs
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+output-metadata.json
+bin/
+gen/
+out/
+
+# Android profiling / crash dumps
+*.hprof
 
 # Keystore files
 *.jks
 *.keystore
 
-# Google Services (e.g. APIs or Firebase)
+# Google / OAuth credentials
 google-services.json
 client_secret_*.json
+credentials.json
 
-# Android Profiling
-*.hprof
+# Lint & test reports
+lint-results*.xml
+lint-results*.html
+test-results/
+*.exec
+jacoco/
+.jacoco/
+
+# Backup / swap files
+*~
+*.swp
+*.swo
+*.orig
+*.rej
+*.bak
+*.tmp
+*.temp
+
+# Fastlane (if added later)
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/**/*.png
+fastlane/test_output/
