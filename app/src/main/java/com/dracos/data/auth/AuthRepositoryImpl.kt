@@ -47,8 +47,10 @@ class AuthRepositoryImpl @Inject constructor(
             val account = GoogleSignIn.getLastSignedInAccount(context)
                 ?: throw IllegalStateException("Not signed in")
             requireDriveScope(account)
+            val androidAccount = account.account
+                ?: throw IllegalStateException("No Google account on sign-in session")
             com.google.android.gms.auth.GoogleAuthUtil
-                .getToken(context, account.account, "oauth2:$DRIVE_READONLY_SCOPE")
+                .getToken(context, androidAccount, "oauth2:$DRIVE_READONLY_SCOPE")
         }
     }
 

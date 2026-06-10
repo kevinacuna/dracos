@@ -58,7 +58,12 @@ class SyncEngine @Inject constructor(
         }
         val accessToken = tokenResult.getOrThrow()
         val rootId = BuildConfig.DRIVE_ROOT_FOLDER_ID
-        val syncState = syncStateDao.get() ?: SyncStateEntity(null, null, null, null)
+        val syncState = syncStateDao.get() ?: SyncStateEntity(
+            lastFullSyncTime = null,
+            lastIncrementalSyncTime = null,
+            driveChangeToken = null,
+            lastError = null,
+        )
 
         runCatching {
             if (syncState.driveChangeToken.isNullOrBlank()) {
@@ -69,7 +74,12 @@ class SyncEngine @Inject constructor(
         }.also { result ->
             result.onFailure { error ->
                 syncStateDao.upsert(
-                    (syncStateDao.get() ?: SyncStateEntity(null, null, null, null))
+                    (syncStateDao.get() ?: SyncStateEntity(
+                        lastFullSyncTime = null,
+                        lastIncrementalSyncTime = null,
+                        driveChangeToken = null,
+                        lastError = null,
+                    ))
                         .copy(lastError = error.message),
                 )
             }
@@ -236,7 +246,8 @@ class SyncEngine @Inject constructor(
                 syncQueueDao.dequeue(item.queueId)
                 continue
             }
-            val product = productDao.getByDriveFileId(item.driveFileId) ?: run {
+            val product = productDao.getByDriveFileId(item.driveFileId)
+            if (product == null) {
                 syncQueueDao.dequeue(item.queueId)
                 continue
             }
