@@ -17,7 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.android.filament.Engine
-import com.google.android.filament.View
+import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.utils.ModelViewer
 import java.io.File
@@ -81,7 +81,7 @@ private class FilamentPreviewHolder(private val context: android.content.Context
     private lateinit var modelViewer: ModelViewer
     private lateinit var uiHelper: UiHelper
     private var choreographer: Choreographer? = null
-    private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+    private val frameCallback: Choreographer.FrameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         choreographer?.postFrameCallback(frameCallback)
         if (::modelViewer.isInitialized) {
             modelViewer.render(frameTimeNanos)
@@ -94,13 +94,13 @@ private class FilamentPreviewHolder(private val context: android.content.Context
         uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply {
             renderCallback = object : UiHelper.RendererCallback {
                 override fun onNativeWindowChanged(surface: android.view.Surface) {
-                    modelViewer.view.viewport = View.Viewport(0, 0, surfaceView.width, surfaceView.height)
+                    modelViewer.view.viewport = Viewport(0, 0, surfaceView.width, surfaceView.height)
                 }
 
                 override fun onDetachedFromSurface() {}
 
                 override fun onResized(width: Int, height: Int) {
-                    modelViewer.view.viewport = View.Viewport(0, 0, width, height)
+                    modelViewer.view.viewport = Viewport(0, 0, width, height)
                     modelViewer.camera.setProjection(
                         45.0,
                         width.toDouble() / height.coerceAtLeast(1),
