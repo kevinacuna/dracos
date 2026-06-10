@@ -1,9 +1,13 @@
+import org.gradle.api.Action
+import org.gradle.api.Project
+
 /**
  * Loads KEY=VALUE pairs from the project-root `.env` file into Gradle project properties.
  * Values from gradle.properties and -P flags take precedence.
  */
 val dotEnvFile = settings.rootDir.resolve(".env")
 if (dotEnvFile.isFile) {
+    val envVars = linkedMapOf<String, String>()
     dotEnvFile.readLines().forEach { rawLine ->
         val line = rawLine.trim()
         if (line.isEmpty() || line.startsWith("#")) return@forEach
@@ -20,10 +24,18 @@ if (dotEnvFile.isFile) {
             value = value.substring(1, value.length - 1)
         }
 
-        settings.gradle.beforeProject { project ->
-            if (project.findProperty(key) == null) {
-                project.extensions.extraProperties.set(key, value)
-            }
-        }
+        envVars[key] = value
+    }
+
+    if (envVars.isNotEmpty()) {
+        settings.gradle.beforeProject(
+            Action<Project> {
+                envVars.forEach { (key, value) ->
+                    if (findProperty(key) == null) {
+                        extensions.extraProperties.set(key, value)
+                    }
+                }
+            },
+        )
     }
 }
