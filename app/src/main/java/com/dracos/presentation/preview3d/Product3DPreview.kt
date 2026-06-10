@@ -1,16 +1,22 @@
 ﻿package com.dracos.presentation.preview3d
 
-import android.view.SurfaceView
 import android.view.Choreographer
+import android.view.SurfaceView
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.android.filament.Engine
-import com.google.android.filament.Renderer
-import com.google.android.filament.Scene
 import com.google.android.filament.View
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.utils.ModelViewer
@@ -30,9 +36,36 @@ fun Product3DPreview(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val holder = remember { FilamentPreviewHolder(context) }
+    val assetExists = remember(modelAssetPath) {
+        runCatching { context.assets.open(modelAssetPath).close(); true }.getOrDefault(false)
+    }
 
-    DisposableEffect(modelAssetPath, textureFilePath) {
+    if (!assetExists) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Text(
+                text = "3D model not bundled.\nAdd ${modelAssetPath.substringAfterLast('/')} to assets/models/.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    val holder = remember { FilamentPreviewHolder(context) }
+    var surfaceReady by remember { mutableStateOf(false) }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            SurfaceView(ctx).also { surface ->
+                holder.attachSurface(surface)
+                surfaceReady = true
+            }
+        },
+    )
+
+    DisposableEffect(modelAssetPath, textureFilePath, surfaceReady) {
+        if (!surfaceReady) return@DisposableEffect onDispose {}
         holder.loadModel(modelAssetPath)
         textureFilePath?.let { path ->
             if (File(path).exists()) holder.applyTexture(path)
@@ -40,15 +73,6 @@ fun Product3DPreview(
         holder.startRendering()
         onDispose { holder.destroy() }
     }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            SurfaceView(ctx).also { surface ->
-                holder.attachSurface(surface)
-            }
-        },
-    )
 }
 
 private class FilamentPreviewHolder(private val context: android.content.Context) {
@@ -72,7 +96,9 @@ private class FilamentPreviewHolder(private val context: android.content.Context
                 override fun onNativeWindowChanged(surface: android.view.Surface) {
                     modelViewer.view.viewport = View.Viewport(0, 0, surfaceView.width, surfaceView.height)
                 }
+
                 override fun onDetachedFromSurface() {}
+
                 override fun onResized(width: Int, height: Int) {
                     modelViewer.view.viewport = View.Viewport(0, 0, width, height)
                     modelViewer.camera.setProjection(
@@ -90,11 +116,13 @@ private class FilamentPreviewHolder(private val context: android.content.Context
 
     fun loadModel(assetPath: String) {
         if (!::modelViewer.isInitialized) return
-        context.assets.open(assetPath).use { stream ->
-            val bytes = stream.readBytes()
-            val buffer = ByteBuffer.wrap(bytes)
-            modelViewer.loadModelGlb(buffer)
-            modelViewer.transformToUnitCube()
+        runCatching {
+            context.assets.open(assetPath).use { stream ->
+                val bytes = stream.readBytes()
+                val buffer = ByteBuffer.wrap(bytes)
+                modelViewer.loadModelGlb(buffer)
+                modelViewer.transformToUnitCube()
+            }
         }
     }
 

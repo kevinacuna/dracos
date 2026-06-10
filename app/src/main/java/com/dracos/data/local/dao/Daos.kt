@@ -13,9 +13,6 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CatalogNodeDao {
-    @Query("SELECT * FROM catalog_nodes WHERE parentDriveId IS NULL ORDER BY name")
-    fun observeRootNodes(): Flow<List<CatalogNodeEntity>>
-
     @Query("SELECT * FROM catalog_nodes WHERE parentDriveId = :parentId ORDER BY name")
     fun observeChildNodes(parentId: String): Flow<List<CatalogNodeEntity>>
 

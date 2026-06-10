@@ -10,6 +10,8 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.dracos.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,12 +42,14 @@ class AuthRepositoryImpl @Inject constructor(
         requireDriveScope(account)
     }
 
-    override suspend fun getAccessToken(): Result<String> = runCatching {
-        val account = GoogleSignIn.getLastSignedInAccount(context)
-            ?: throw IllegalStateException("Not signed in")
-        requireDriveScope(account)
-        com.google.android.gms.auth.GoogleAuthUtil
-            .getToken(context, account.account, "oauth2:$DRIVE_READONLY_SCOPE")
+    override suspend fun getAccessToken(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val account = GoogleSignIn.getLastSignedInAccount(context)
+                ?: throw IllegalStateException("Not signed in")
+            requireDriveScope(account)
+            com.google.android.gms.auth.GoogleAuthUtil
+                .getToken(context, account.account, "oauth2:$DRIVE_READONLY_SCOPE")
+        }
     }
 
     private fun requireDriveScope(account: GoogleSignInAccount) {

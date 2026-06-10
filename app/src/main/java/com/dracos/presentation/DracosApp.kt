@@ -9,7 +9,7 @@ import com.dracos.presentation.auth.SignInScreen
 import com.dracos.presentation.navigation.DracosNavHost
 
 @Composable
-fun DracosApp(
+fun AppRoot(
     authViewModel: AuthViewModel = hiltViewModel(),
 ) {
     val authState by authViewModel.uiState.collectAsStateWithLifecycle()

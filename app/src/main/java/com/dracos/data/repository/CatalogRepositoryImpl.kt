@@ -1,5 +1,6 @@
 ﻿package com.dracos.data.repository
 
+import com.dracos.BuildConfig
 import com.dracos.data.local.dao.CatalogNodeDao
 import com.dracos.data.local.dao.ProductDao
 import com.dracos.data.local.mapper.toDomain
@@ -18,7 +19,8 @@ class CatalogRepositoryImpl @Inject constructor(
 ) : CatalogRepository {
 
     override fun observeRootNodes(): Flow<List<CatalogNode>> =
-        catalogNodeDao.observeRootNodes().map { list -> list.map { it.toDomain() } }
+        catalogNodeDao.observeChildNodes(BuildConfig.DRIVE_ROOT_FOLDER_ID)
+            .map { list -> list.map { it.toDomain() } }
 
     override fun observeChildNodes(parentId: String): Flow<List<CatalogNode>> =
         catalogNodeDao.observeChildNodes(parentId).map { list -> list.map { it.toDomain() } }

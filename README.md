@@ -2,127 +2,126 @@
 
 Offline-first Android catalog for printable designs synced from Google Drive.
 
-## Quick start
+## Test the app in Android Studio (step by step)
 
-1. Open this folder in **Android Studio**.
-2. Copy the environment template and set your Drive folder ID:
+### 1. Install Android Studio
 
-   ```powershell
-   # Windows PowerShell
-   Copy-Item .env.example .env
-   ```
+1. Download [Android Studio](https://developer.android.com/studio) and install it.
+2. Open **SDK Manager** (welcome screen or **Settings → Languages & Frameworks → Android SDK**).
+3. Install:
+   - **Android SDK Platform 35**
+   - **Android SDK Build-Tools** (latest)
+   - **Android Emulator**
+   - A system image with **Google Play** (e.g. Pixel 8, API 35, Google Play)
 
-   ```bash
-   # macOS / Linux / Git Bash
-   cp .env.example .env
-   ```
-
-   Edit `.env`:
-   ```properties
-   DRIVE_ROOT_FOLDER_ID=your_google_drive_folder_id
-   ```
-3. Complete [Google Drive & OAuth setup](#google-drive--oauth-setup) below.
-4. Add GLB models under `app/src/main/assets/models/` (see README there).
-5. Create an emulator (or connect a device) and **Run** the app.
-6. Tap **Sign in with Google**, grant Drive access, then browse the catalog.
-
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for sync algorithm, ID generation, retry strategy, and performance notes.
-
-## Run the app (step by step)
-
-### 1. Install tools
-
-- [Android Studio](https://developer.android.com/studio) (recent version)
-- Android SDK **API 35** (installed via SDK Manager)
-- Emulator system image with **Google Play** (for Google Sign-In)
-
-### 2. Open and sync the project
+### 2. Open the project
 
 1. **File → Open** → select this `dracos` folder.
-2. Wait for Gradle sync. If it fails, create `.env` first (step 3) and sync again.
+2. Wait for **Gradle Sync** to finish (Android Studio creates `local.properties` and the Gradle wrapper if missing).
+3. If sync fails with `DRIVE_ROOT_FOLDER_ID is not set`, complete step 3 below and sync again.
 
-### 3. Configure `.env`
+### 3. Configure environment (`.env`)
 
-```properties
-DRIVE_ROOT_FOLDER_ID=your_folder_id_here
+```powershell
+# Windows PowerShell — run from project root
+Copy-Item .env.example .env
 ```
 
-Get the ID from your Drive folder URL: `https://drive.google.com/drive/folders/FOLDER_ID`
+Edit `.env`:
 
-### 4. Prepare Google Drive content
+```properties
+DRIVE_ROOT_FOLDER_ID=your_google_drive_folder_id
+```
 
-Create a folder structure with at least one image file:
+Get the ID from your Drive folder URL:
+
+`https://drive.google.com/drive/folders/PASTE_ID_HERE`
+
+Then **File → Sync Project with Gradle Files**.
+
+### 4. Google Cloud & OAuth
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → create or select a project.
+2. Enable **Google Drive API**.
+3. Configure **OAuth consent screen** (External is fine for testing).
+4. **Credentials → Create credentials → OAuth client ID → Android**:
+   - Package name: `com.dracos`
+   - SHA-1 fingerprint:
+
+```powershell
+.\scripts\get-debug-sha1.ps1
+```
+
+Copy the **SHA-1** line into the Android OAuth client.
+
+> **Note:** This app uses an **Android** OAuth client (package + SHA-1). You do **not** need `client_secret_*.json` in the APK. Keep that file local only; it is gitignored.
+
+### 5. Prepare Google Drive content
+
+Use the same Google account you will sign in with on the emulator/device.
 
 ```
 Your Root Folder/
-└── Cups/
-    └── Summer/
-        └── test_design.png
+├── Cups/
+│   └── Summer/
+│       └── test_design.png
+├── Shirts/
+└── Pencils/
 ```
 
-Use the account you will sign in with on the device/emulator.
+Folder names drive navigation and 3D model selection (`Cups` → cup model).
 
-### 5. Google Cloud OAuth
+### 6. (Optional) 3D preview models
 
-See [Google Drive & OAuth setup](#google-drive--oauth-setup). Required: Drive API enabled, Android OAuth client for package `com.dracos` with your debug SHA-1.
+Add GLB files under `app/src/main/assets/models/`:
 
-### 6. (Optional) 3D models
+- `cup.glb`, `shirt.glb`, `pencil.glb`, `generic.glb`
 
-Add GLB files to `app/src/main/assets/models/` (`cup.glb`, `shirt.glb`, `pencil.glb`, `generic.glb`) for the product detail 3D preview.
+Without them, product detail still shows the **2D design image** after download; the 3D area shows a helpful placeholder.
 
-### 7. Run
+### 7. Create and start an emulator
 
-1. **Device Manager** → create/start an emulator with Google Play.
-2. Click **Run** ▶.
-3. On first launch → **Sign in with Google** → allow Drive read access.
-4. Catalog syncs automatically; tap folders to browse, tap a design for detail view.
-5. Use the **refresh** icon in the top bar to sync again manually.
+1. **Device Manager** (phone icon in toolbar).
+2. **Create Virtual Device** → Pixel 8 (or similar).
+3. Pick a **Google Play** system image (API 34+).
+4. Finish → click **Play** to start the emulator.
 
-## Google Drive & OAuth setup
+### 8. Run the app
 
-### 1. Google Cloud project
+1. Select the emulator in the device dropdown.
+2. Click **Run** ▶ (or `Shift+F10`).
+3. First launch flow:
+   - **Sign in with Google** → choose your account.
+   - Grant **Google Drive** read access when prompted.
+   - Catalog opens and sync starts automatically.
+4. Test:
+   - Tap **Categories** (folders) to navigate.
+   - Open a folder with images → **Designs** grid appears.
+   - Tap a design → detail screen (2D image + optional 3D).
+   - Tap **Refresh** (top bar) to sync again.
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/).
-2. Create a project (or select an existing one).
-3. Enable **Google Drive API** (APIs & Services → Library → search “Google Drive API”).
+### 9. Troubleshooting
 
-### 2. OAuth Android client
+| Problem | Fix |
+|---------|-----|
+| Gradle sync: `DRIVE_ROOT_FOLDER_ID is not set` | Create `.env` from `.env.example` and sync again |
+| `SDK location not found` | Open project in Android Studio once (creates `local.properties`) |
+| Sign-in fails / `DEVELOPER_ERROR` | SHA-1 mismatch — rerun `.\scripts\get-debug-sha1.ps1` and update OAuth client |
+| Empty catalog after sign-in | Same Google account must own the Drive folder; check folder ID in `.env` |
+| Sync error snackbar | Tap refresh; confirm Drive API enabled and folder has images |
+| 3D area shows placeholder | Add matching `.glb` to `assets/models/` (optional) |
 
-1. APIs & Services → **Credentials** → **Create credentials** → **OAuth client ID**.
-2. If prompted, configure the OAuth consent screen (External is fine for testing).
-3. Application type: **Android**.
-4. Package name: `com.dracos`
-5. SHA-1 certificate fingerprint (debug keystore):
+### 10. Run unit tests (optional)
 
-   ```powershell
-   # Windows (PowerShell) — finds keytool via Android Studio / JAVA_HOME
-   .\scripts\get-debug-sha1.ps1
-   ```
+In Android Studio, open `app/src/test/java/com/dracos/domain/util/ProductIdGeneratorTest.kt` → right-click → **Run**.
 
-   ```bash
-   # macOS / Linux
-   keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
-   ```
+Or after Gradle wrapper exists:
 
-   If the debug keystore does not exist yet, run the app once from Android Studio (or use the Windows script above, which creates it).
+```powershell
+.\gradlew test
+```
 
-   Copy the **SHA-1** line into the Android OAuth client.
-
-### 3. Drive folder
-
-1. Create or choose a folder in Google Drive with your design files (see [folder layout](#drive-folder-layout-example)).
-2. Open the folder in the browser. The URL looks like:
-   ```
-   https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz
-   ```
-3. Copy the ID after `/folders/` into `.env` as `DRIVE_ROOT_FOLDER_ID`.
-4. Sign in on the device with the Google account that owns (or has access to) that folder.
-
-### 4. First launch
-
-- The app shows a **Sign in with Google** screen before the catalog.
-- After sign-in, sync runs automatically (and on a 15-minute background schedule).
-- Pull to refresh via the top-bar sync icon anytime.
+---
 
 ## Environment variables
 
@@ -130,13 +129,13 @@ Add GLB files to `app/src/main/assets/models/` (`cup.glb`, `shirt.glb`, `pencil.
 |----------|----------|-------------|
 | `DRIVE_ROOT_FOLDER_ID` | Yes | Root folder ID in Google Drive |
 
-Values are loaded from `.env` at the project root during Gradle sync and baked into `BuildConfig` at compile time. `.env` is gitignored; commit `.env.example` only.
+Loaded from `.env` at Gradle sync → baked into `BuildConfig`. `.env` is gitignored.
 
 ## Stack
 
 - Kotlin, Jetpack Compose, MVVM, Clean Architecture
 - Room, WorkManager, Hilt
-- Google Drive REST API v3 (readonly)
+- Google Sign-In + Drive REST API v3 (readonly)
 - Filament 3D + glTF models
 
 ## Drive folder layout example
@@ -155,3 +154,5 @@ Print Designs/
 ```
 
 Navigation and product IDs are derived automatically from this structure.
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for sync algorithm and module map.

@@ -3,9 +3,11 @@
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dracos.BuildConfig
 import com.dracos.domain.model.CatalogNode
 import com.dracos.domain.model.ProductItem
 import com.dracos.domain.model.SyncState
+import com.dracos.domain.repository.AuthRepository
 import com.dracos.domain.repository.CatalogRepository
 import com.dracos.domain.repository.SyncRepository
 import com.dracos.data.sync.computeRetryDelayMs
@@ -32,6 +34,7 @@ data class CatalogUiState(
 class CatalogViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val syncRepository: SyncRepository,
+    private val authRepository: AuthRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -48,11 +51,9 @@ class CatalogViewModel @Inject constructor(
         } else {
             catalogRepository.observeChildNodes(folderDriveId)
         },
-        if (folderDriveId == null) {
-            kotlinx.coroutines.flow.flowOf(emptyList())
-        } else {
-            catalogRepository.observeProductsInFolder(folderDriveId)
-        },
+        catalogRepository.observeProductsInFolder(
+            folderDriveId ?: BuildConfig.DRIVE_ROOT_FOLDER_ID,
+        ),
         _syncState,
         syncRepository.observeLastSyncTime(),
         _isLoading,
@@ -71,6 +72,13 @@ class CatalogViewModel @Inject constructor(
     }
 
     fun refreshSync() {
+        if (!authRepository.isSignedIn()) {
+            _syncState.value = SyncState.Error(
+                message = "Sign in with Google to sync from Drive",
+                retryable = false,
+            )
+            return
+        }
         viewModelScope.launch {
             _isLoading.value = true
             _syncState.value = SyncState.Syncing
