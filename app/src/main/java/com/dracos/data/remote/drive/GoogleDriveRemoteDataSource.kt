@@ -15,6 +15,18 @@ import javax.inject.Singleton
 class GoogleDriveRemoteDataSource @Inject constructor(
     private val api: GoogleDriveApi,
 ) {
+    suspend fun resolveRootFolder(
+        accessToken: String,
+        rootFolderId: String,
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = api.getFile(bearer(accessToken), rootFolderId)
+            check(file.isFolder) { "Drive root must be a folder, not a file" }
+            check(!file.trashed) { "Drive root folder is in trash" }
+            file.driveId
+        }
+    }
+
     suspend fun fetchAllUnderRoot(
         accessToken: String,
         rootFolderId: String,
@@ -56,6 +68,7 @@ class GoogleDriveRemoteDataSource @Inject constructor(
         pageToken: String,
         rootFolderId: String,
         knownFolderIds: Set<String>,
+        sharedDriveId: String? = null,
     ): Result<DriveChangesBatch> = withContext(Dispatchers.IO) {
         runCatching {
             val auth = bearer(accessToken)
@@ -64,7 +77,7 @@ class GoogleDriveRemoteDataSource @Inject constructor(
             var newStartToken: String? = null
 
             while (token != null) {
-                val response = api.listChanges(auth, token)
+                val response = api.listChanges(auth, token, driveId = sharedDriveId)
                 changes.addAll(response.changes.orEmpty())
                 newStartToken = response.newStartPageToken ?: newStartToken
                 token = response.nextPageToken
@@ -88,9 +101,12 @@ class GoogleDriveRemoteDataSource @Inject constructor(
         }
     }
 
-    suspend fun getStartPageToken(accessToken: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun getStartPageToken(
+        accessToken: String,
+        sharedDriveId: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            api.getStartPageToken(bearer(accessToken)).startPageToken
+            api.getStartPageToken(bearer(accessToken), driveId = sharedDriveId).startPageToken
         }
     }
 

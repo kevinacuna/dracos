@@ -10,6 +10,7 @@ import com.dracos.domain.model.SyncState
 import com.dracos.domain.repository.AuthRepository
 import com.dracos.domain.repository.CatalogRepository
 import com.dracos.domain.repository.SyncRepository
+import com.dracos.data.remote.drive.DriveApiErrors
 import com.dracos.data.sync.computeRetryDelayMs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
@@ -86,17 +87,20 @@ class CatalogViewModel @Inject constructor(
             _isLoading.value = false
             _syncState.value = result.fold(
                 onSuccess = { SyncState.Success(it) },
-                onFailure = {
+                onFailure = { error ->
                     SyncState.Error(
-                        message = it.message ?: "Sync failed",
-                        retryable = true,
+                        message = error.message ?: "Sync failed",
+                        retryable = DriveApiErrors.isRetryable(error),
                     )
                 },
             )
             if (result.isFailure && retryAttempt < MAX_UI_RETRIES) {
-                delay(computeRetryDelayMs(retryAttempt))
-                retryAttempt++
-                refreshSync()
+                val error = result.exceptionOrNull()
+                if (error != null && DriveApiErrors.isRetryable(error)) {
+                    delay(computeRetryDelayMs(retryAttempt))
+                    retryAttempt++
+                    refreshSync()
+                }
             } else if (result.isSuccess) {
                 retryAttempt = 0
             }

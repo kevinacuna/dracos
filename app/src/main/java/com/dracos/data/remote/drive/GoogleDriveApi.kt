@@ -23,6 +23,8 @@ data class DriveFile(
     @SerializedName("parents") val parents: List<String>?,
     @SerializedName("trashed") val trashed: Boolean = false,
     @SerializedName("thumbnailLink") val thumbnailLink: String? = null,
+    /** Set when the file lives in a shared drive; required for Changes API scoping. */
+    @SerializedName("driveId") val driveId: String? = null,
 ) {
     val isFolder: Boolean get() = mimeType == MIME_FOLDER
     val isImage: Boolean get() = mimeType.startsWith("image/")
@@ -65,6 +67,7 @@ interface GoogleDriveApi {
         @Header("Authorization") auth: String,
         @Path("fileId") fileId: String,
         @Query("fields") fields: String = FIELDS_SINGLE,
+        @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
     ): DriveFile
 
     @GET("files/{fileId}")
@@ -79,6 +82,7 @@ interface GoogleDriveApi {
     suspend fun getStartPageToken(
         @Header("Authorization") auth: String,
         @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
+        @Query("driveId") driveId: String? = null,
     ): StartPageTokenResponse
 
     @GET("changes")
@@ -89,10 +93,11 @@ interface GoogleDriveApi {
         @Query("pageSize") pageSize: Int = 1000,
         @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
         @Query("includeItemsFromAllDrives") includeItemsFromAllDrives: Boolean = true,
+        @Query("driveId") driveId: String? = null,
     ): DriveChangesResponse
 
     companion object {
         const val FIELDS_LIST = "nextPageToken,files(id,name,mimeType,modifiedTime,parents,trashed,thumbnailLink)"
-        const val FIELDS_SINGLE = "id,name,mimeType,modifiedTime,parents,trashed"
+        const val FIELDS_SINGLE = "id,name,mimeType,modifiedTime,parents,trashed,driveId"
     }
 }

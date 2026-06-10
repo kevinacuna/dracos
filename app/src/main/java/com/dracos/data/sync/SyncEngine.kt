@@ -10,6 +10,7 @@ import com.dracos.data.local.entity.CatalogNodeEntity
 import com.dracos.data.local.entity.ProductEntity
 import com.dracos.data.local.entity.SyncQueueEntity
 import com.dracos.data.local.entity.SyncStateEntity
+import com.dracos.data.remote.drive.DriveApiErrors
 import com.dracos.data.remote.drive.DriveFile
 import com.dracos.data.remote.drive.GoogleDriveRemoteDataSource
 import com.dracos.data.remote.drive.parseModifiedTimeMillis
@@ -65,12 +66,14 @@ class SyncEngine @Inject constructor(
             lastError = null,
         )
 
+        val sharedDriveId = driveRemote.resolveRootFolder(accessToken, rootId).getOrElse { error ->
+            return@withContext Result.failure(
+                Exception(DriveApiErrors.toUserMessage(error), error),
+            )
+        }
+
         runCatching {
-            if (syncState.driveChangeToken.isNullOrBlank()) {
-                performFullSync(accessToken, rootId)
-            } else {
-                performIncrementalSync(accessToken, rootId, syncState)
-            }
+            syncWithRecovery(accessToken, rootId, sharedDriveId, syncState)
         }.also { result ->
             result.onFailure { error ->
                 syncStateDao.upsert(
@@ -80,13 +83,42 @@ class SyncEngine @Inject constructor(
                         driveChangeToken = null,
                         lastError = null,
                     ))
-                        .copy(lastError = error.message),
+                        .copy(lastError = DriveApiErrors.toUserMessage(error)),
                 )
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { error ->
+                Result.failure(Exception(DriveApiErrors.toUserMessage(error), error))
+            },
+        )
+    }
+
+    private suspend fun syncWithRecovery(
+        accessToken: String,
+        rootId: String,
+        sharedDriveId: String?,
+        syncState: SyncStateEntity,
+    ): SyncResult {
+        if (syncState.driveChangeToken.isNullOrBlank()) {
+            return performFullSync(accessToken, rootId, sharedDriveId)
+        }
+        return try {
+            performIncrementalSync(accessToken, rootId, syncState, sharedDriveId)
+        } catch (error: Exception) {
+            if (DriveApiErrors.isStaleChangeToken(error)) {
+                performFullSync(accessToken, rootId, sharedDriveId)
+            } else {
+                throw error
             }
         }
     }
 
-    private suspend fun performFullSync(accessToken: String, rootId: String): SyncResult {
+    private suspend fun performFullSync(
+        accessToken: String,
+        rootId: String,
+        sharedDriveId: String?,
+    ): SyncResult {
         val snapshot = driveRemote.fetchAllUnderRoot(accessToken, rootId).getOrThrow()
         val tree = FolderTreeBuilder.build(snapshot.rootFolderId, snapshot.files)
 
@@ -112,7 +144,7 @@ class SyncEngine @Inject constructor(
             .map { SyncQueueEntity(driveFileId = it.driveFileId, operation = OP_DOWNLOAD) }
         syncQueueDao.enqueue(downloadQueue)
 
-        val pageToken = driveRemote.getStartPageToken(accessToken).getOrThrow()
+        val pageToken = driveRemote.getStartPageToken(accessToken, sharedDriveId).getOrThrow()
         syncStateDao.upsert(
             SyncStateEntity(
                 lastFullSyncTime = now,
@@ -133,6 +165,7 @@ class SyncEngine @Inject constructor(
         accessToken: String,
         rootId: String,
         syncState: SyncStateEntity,
+        sharedDriveId: String?,
     ): SyncResult {
         val knownFolders = catalogNodeDao.getByDriveId(rootId)?.let { setOf(rootId) }
             ?: setOf(rootId)
@@ -149,6 +182,7 @@ class SyncEngine @Inject constructor(
             syncState.driveChangeToken!!,
             rootId,
             allNodes,
+            sharedDriveId,
         ).getOrThrow()
 
         for (change in batch.changes) {
