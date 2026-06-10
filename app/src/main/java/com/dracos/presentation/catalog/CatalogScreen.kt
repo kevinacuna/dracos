@@ -1,6 +1,7 @@
 ﻿package com.dracos.presentation.catalog
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,9 +69,15 @@ fun CatalogScreen(
     val snackbar = remember { SnackbarHostState() }
 
     val signInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
         viewModel.onSignInResult(result.data)
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.signInIntentSender.collect { intentSender ->
+            signInLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        }
     }
 
     LaunchedEffect(uiState.syncState) {
@@ -96,7 +103,7 @@ fun CatalogScreen(
                 actions = {
                     if (!uiState.isSignedIn) {
                         IconButton(
-                            onClick = { signInLauncher.launch(viewModel.createSignInIntent()) },
+                            onClick = viewModel::startSignIn,
                         ) {
                             Icon(
                                 Icons.Default.AccountCircle,
@@ -163,7 +170,7 @@ fun CatalogScreen(
                     item {
                         EmptyCatalogState(
                             isSignedIn = uiState.isSignedIn,
-                            onSignIn = { signInLauncher.launch(viewModel.createSignInIntent()) },
+                            onSignIn = viewModel::startSignIn,
                             onRetry = viewModel::refreshSync,
                         )
                     }
@@ -262,7 +269,7 @@ private fun EmptyCatalogState(
             if (isSignedIn) {
                 "Pull to refresh or tap Sync to download designs from Google Drive."
             } else {
-                "Sign in to sync from Google Drive, or browse previously downloaded designs after signing in once.",
+                "Sign in to sync from Google Drive, or browse previously downloaded designs after signing in once."
             },
             style = MaterialTheme.typography.bodySmall,
         )

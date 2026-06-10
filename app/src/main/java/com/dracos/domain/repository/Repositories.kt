@@ -24,6 +24,6 @@ interface SyncRepository {
 interface AuthRepository {
     fun isSignedIn(): Boolean
     suspend fun getAccessToken(): Result<String>
-    fun createSignInIntent(): Intent
+    suspend fun requestSignIn(): Result<AuthSignInRequest>
     fun completeSignInFromIntent(data: Intent?): Result<Unit>
 }

@@ -1,6 +1,7 @@
 package com.dracos.presentation.auth
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,9 +34,15 @@ fun SignInScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val signInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
         viewModel.onSignInResult(result.data)
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.signInIntentSender.collect { intentSender ->
+            signInLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        }
     }
 
     Scaffold { padding ->
@@ -65,7 +73,7 @@ fun SignInScreen(
                 Button(
                     onClick = {
                         viewModel.clearError()
-                        signInLauncher.launch(viewModel.createSignInIntent())
+                        viewModel.startSignIn()
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {

@@ -1,6 +1,7 @@
 ﻿package com.dracos.presentation.catalog
 
 import android.content.Intent
+import android.content.IntentSender
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,14 +12,18 @@ import com.dracos.domain.model.CatalogNode
 import com.dracos.domain.model.ProductItem
 import com.dracos.domain.model.SyncState
 import com.dracos.domain.repository.AuthRepository
+import com.dracos.domain.repository.AuthSignInRequest
 import com.dracos.domain.repository.CatalogRepository
 import com.dracos.domain.repository.SyncRepository
 import com.dracos.domain.util.DriveFolderId
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -49,27 +54,38 @@ class CatalogViewModel @Inject constructor(
     private val _isSignedIn = MutableStateFlow(authRepository.isSignedIn())
     private var retryAttempt = 0
 
+    private val _signInIntentSender = MutableSharedFlow<IntentSender>(extraBufferCapacity = 1)
+    val signInIntentSender: SharedFlow<IntentSender> = _signInIntentSender.asSharedFlow()
+
     val uiState: StateFlow<CatalogUiState> = combine(
-        if (folderDriveId == null) {
-            catalogRepository.observeRootNodes()
-        } else {
-            catalogRepository.observeChildNodes(folderDriveId)
+        combine(
+            if (folderDriveId == null) {
+                catalogRepository.observeRootNodes()
+            } else {
+                catalogRepository.observeChildNodes(folderDriveId)
+            },
+            catalogRepository.observeProductsInFolder(
+                folderDriveId ?: DriveFolderId.normalize(BuildConfig.DRIVE_ROOT_FOLDER_ID),
+            ),
+            _syncState,
+        ) { nodes, products, sync ->
+            Triple(nodes, products, sync)
         },
-        catalogRepository.observeProductsInFolder(
-            folderDriveId ?: DriveFolderId.normalize(BuildConfig.DRIVE_ROOT_FOLDER_ID),
-        ),
-        _syncState,
-        syncRepository.observeLastSyncTime(),
-        _isLoading,
-        _isSignedIn,
-    ) { nodes, products, sync, lastSync, loading, signedIn ->
+        combine(
+            syncRepository.observeLastSyncTime(),
+            _isLoading,
+            _isSignedIn,
+        ) { lastSync, loading, signedIn ->
+            Triple(lastSync, loading, signedIn)
+        },
+    ) { catalogPart, statusPart ->
         CatalogUiState(
-            subsections = nodes,
-            products = products,
-            syncState = sync,
-            lastSyncTime = lastSync,
-            isLoading = loading,
-            isSignedIn = signedIn,
+            subsections = catalogPart.first,
+            products = catalogPart.second,
+            syncState = catalogPart.third,
+            lastSyncTime = statusPart.first,
+            isLoading = statusPart.second,
+            isSignedIn = statusPart.third,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogUiState())
 
@@ -79,7 +95,32 @@ class CatalogViewModel @Inject constructor(
         }
     }
 
-    fun createSignInIntent(): Intent = authRepository.createSignInIntent()
+    fun startSignIn() {
+        viewModelScope.launch {
+            _isLoading.value = true
+            authRepository.requestSignIn()
+                .onSuccess { request ->
+                    when (request) {
+                        is AuthSignInRequest.ConsentRequired -> {
+                            _isLoading.value = false
+                            _signInIntentSender.emit(request.intentSender)
+                        }
+                        AuthSignInRequest.Completed -> {
+                            _isLoading.value = false
+                            _isSignedIn.value = true
+                            refreshSync()
+                        }
+                    }
+                }
+                .onFailure { error ->
+                    _isLoading.value = false
+                    _syncState.value = SyncState.Error(
+                        message = error.message ?: "Sign-in failed",
+                        retryable = false,
+                    )
+                }
+        }
+    }
 
     fun onSignInResult(data: Intent?) {
         viewModelScope.launch {
