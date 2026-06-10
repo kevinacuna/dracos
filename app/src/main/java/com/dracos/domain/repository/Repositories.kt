@@ -1,0 +1,27 @@
+﻿package com.dracos.domain.repository
+
+import com.dracos.domain.model.CatalogNode
+import com.dracos.domain.model.ProductItem
+import com.dracos.domain.model.SyncResult
+import kotlinx.coroutines.flow.Flow
+
+interface CatalogRepository {
+    fun observeRootNodes(): Flow<List<CatalogNode>>
+    fun observeChildNodes(parentId: String): Flow<List<CatalogNode>>
+    fun observeProductsInFolder(folderDriveId: String): Flow<List<ProductItem>>
+    suspend fun getProductById(productId: String): ProductItem?
+    suspend fun getNodeByDriveId(driveId: String): CatalogNode?
+}
+
+interface SyncRepository {
+    fun observeLastSyncTime(): Flow<Long?>
+    suspend fun syncIncremental(): Result<SyncResult>
+    suspend fun scheduleBackgroundSync()
+    suspend fun cancelBackgroundSync()
+}
+
+interface AuthRepository {
+    suspend fun getAccessToken(): Result<String>
+    suspend fun signIn(): Result<Unit>
+    fun isSignedIn(): Boolean
+}

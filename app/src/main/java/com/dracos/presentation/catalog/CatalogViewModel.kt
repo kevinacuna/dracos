@@ -1,0 +1,101 @@
+﻿package com.dracos.presentation.catalog
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.dracos.domain.model.CatalogNode
+import com.dracos.domain.model.ProductItem
+import com.dracos.domain.model.SyncState
+import com.dracos.domain.repository.CatalogRepository
+import com.dracos.domain.repository.SyncRepository
+import com.dracos.data.sync.computeRetryDelayMs
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class CatalogUiState(
+    val subsections: List<CatalogNode> = emptyList(),
+    val products: List<ProductItem> = emptyList(),
+    val syncState: SyncState = SyncState.Idle,
+    val lastSyncTime: Long? = null,
+    val isLoading: Boolean = false,
+)
+
+@HiltViewModel
+class CatalogViewModel @Inject constructor(
+    private val catalogRepository: CatalogRepository,
+    private val syncRepository: SyncRepository,
+    savedStateHandle: SavedStateHandle,
+) : ViewModel() {
+
+    /** Null at root; set automatically from [CatalogRoute.Folder.driveId] via Navigation SavedStateHandle. */
+    private val folderDriveId: String? = savedStateHandle["driveId"]
+
+    private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
+    private val _isLoading = MutableStateFlow(false)
+    private var retryAttempt = 0
+
+    val uiState: StateFlow<CatalogUiState> = combine(
+        if (folderDriveId == null) {
+            catalogRepository.observeRootNodes()
+        } else {
+            catalogRepository.observeChildNodes(folderDriveId)
+        },
+        if (folderDriveId == null) {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        } else {
+            catalogRepository.observeProductsInFolder(folderDriveId)
+        },
+        _syncState,
+        syncRepository.observeLastSyncTime(),
+        _isLoading,
+    ) { nodes, products, sync, lastSync, loading ->
+        CatalogUiState(
+            subsections = nodes,
+            products = products,
+            syncState = sync,
+            lastSyncTime = lastSync,
+            isLoading = loading,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogUiState())
+
+    init {
+        refreshSync()
+    }
+
+    fun refreshSync() {
+        viewModelScope.launch {
+            _isLoading.value = true
+            _syncState.value = SyncState.Syncing
+            val result = syncRepository.syncIncremental()
+            _isLoading.value = false
+            _syncState.value = result.fold(
+                onSuccess = { SyncState.Success(it) },
+                onFailure = {
+                    SyncState.Error(
+                        message = it.message ?: "Sync failed",
+                        retryable = true,
+                    )
+                },
+            )
+            if (result.isFailure && retryAttempt < MAX_UI_RETRIES) {
+                delay(computeRetryDelayMs(retryAttempt))
+                retryAttempt++
+                refreshSync()
+            } else if (result.isSuccess) {
+                retryAttempt = 0
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_UI_RETRIES = 3
+    }
+}

@@ -5,8 +5,19 @@ build/
 # Local configuration file (sdk path, etc)
 local.properties
 
+# Environment / secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Cursor IDE (agent state, local rules, caches)
+.cursor/
+
 # Log/OS Files
 *.log
+.DS_Store
+Thumbs.db
 
 # Android Studio generated files and folders
 captures/
