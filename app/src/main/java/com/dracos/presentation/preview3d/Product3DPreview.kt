@@ -1,13 +1,14 @@
 ﻿package com.dracos.presentation.preview3d
 
+import android.content.Context
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,13 +17,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.dracos.domain.model.ProductType
 import com.dracos.domain.model.ResolvedModelSource
-import com.google.android.filament.Engine
-import com.google.android.filament.Viewport
-import com.google.android.filament.android.UiHelper
+import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
 import java.io.File
 import java.nio.ByteBuffer
+
+private const val HOLDER_TAG_KEY = 0x44524353 // "DRCS"
 
 /**
  * Filament-based 3D preview that loads a GLB from assets or a synced local file
@@ -32,6 +34,8 @@ import java.nio.ByteBuffer
 fun Product3DPreview(
     modelSource: ResolvedModelSource,
     textureFilePath: String?,
+    productType: ProductType = ProductType.GENERIC,
+    resetSignal: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -77,119 +81,124 @@ fun Product3DPreview(
         return
     }
 
-    val holder = remember(modelKey) { FilamentPreviewHolder(context) }
-
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            SurfaceView(ctx).also { surface ->
-                runCatching { holder.attachSurface(surface) }
-                    .onFailure { error -> loadError = error.message ?: "Failed to start 3D preview" }
+            val surfaceView = SurfaceView(ctx)
+            val manipulator = PreviewCamera.createManipulator(
+                width = surfaceView.width,
+                height = surfaceView.height,
+                productType = productType,
+            )
+            val modelViewer = ModelViewer(surfaceView, manipulator = manipulator)
+            surfaceView.setOnTouchListener { view, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                modelViewer.onTouchEvent(event)
+                true
+            }
+            val holder = FilamentPreviewHolder(ctx, modelViewer, manipulator)
+            surfaceView.setTag(HOLDER_TAG_KEY, holder)
+            surfaceView
+        },
+        update = { surfaceView ->
+            val holder = surfaceView.getTag(HOLDER_TAG_KEY) as? FilamentPreviewHolder ?: return@AndroidView
+            runCatching {
+                holder.load(modelSource, textureFilePath, modelKey)
+                if (resetSignal > holder.lastResetSignal) {
+                    holder.lastResetSignal = resetSignal
+                    holder.resetView()
+                }
+            }.onFailure { error ->
+                loadError = error.message ?: "Failed to load 3D model"
+                holder.stopRendering()
             }
         },
-        onRelease = { holder.destroy() },
+        onRelease = { surfaceView ->
+            val holder = surfaceView.getTag(HOLDER_TAG_KEY) as? FilamentPreviewHolder
+            holder?.stopRendering()
+            surfaceView.setTag(HOLDER_TAG_KEY, null)
+        },
     )
-
-    DisposableEffect(modelKey, textureFilePath) {
-        runCatching {
-            when (modelSource) {
-                is ResolvedModelSource.Asset -> holder.loadModelFromAsset(modelSource.path)
-                is ResolvedModelSource.Local -> holder.loadModelFromFile(modelSource.path)
-            }
-            textureFilePath?.let { path ->
-                if (File(path).exists()) holder.applyTexture(path)
-            }
-            holder.startRendering()
-        }.onFailure { error ->
-            loadError = error.message ?: "Failed to load 3D model"
-        }
-        onDispose { }
-    }
 }
 
-private class FilamentPreviewHolder(private val context: android.content.Context) {
-
-    private var engine: Engine? = null
-    private var modelViewer: ModelViewer? = null
-    private var uiHelper: UiHelper? = null
+private class FilamentPreviewHolder(
+    private val context: Context,
+    private val modelViewer: ModelViewer,
+    private val manipulator: Manipulator,
+) {
+    var lastResetSignal = 0
+    private var loadedKey: String? = null
+    private var rendering = false
     private var choreographer: Choreographer? = null
-    private var destroyed = false
-    private val frameCallback: Choreographer.FrameCallback = Choreographer.FrameCallback { frameTimeNanos ->
-        if (destroyed) return@FrameCallback
-        choreographer?.postFrameCallback(frameCallback)
-        modelViewer?.render(frameTimeNanos)
-    }
 
-    fun attachSurface(surfaceView: SurfaceView) {
-        check(!destroyed) { "FilamentPreviewHolder already destroyed" }
-        val eng = Engine.create()
-        val viewer = ModelViewer(surfaceView, eng)
-        engine = eng
-        modelViewer = viewer
-        uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply {
-            renderCallback = object : UiHelper.RendererCallback {
-                override fun onNativeWindowChanged(surface: android.view.Surface) {
-                    viewer.view.viewport = Viewport(0, 0, surfaceView.width, surfaceView.height)
-                }
-
-                override fun onDetachedFromSurface() {}
-
-                override fun onResized(width: Int, height: Int) {
-                    viewer.view.viewport = Viewport(0, 0, width, height)
-                    viewer.camera.setProjection(
-                        45.0,
-                        width.toDouble() / height.coerceAtLeast(1),
-                        0.1,
-                        100.0,
-                        com.google.android.filament.Camera.Fov.VERTICAL,
-                    )
-                }
-            }
-            attachTo(surfaceView)
+    private val frameCallback: Choreographer.FrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!rendering) return
+            choreographer?.postFrameCallback(this)
+            runCatching { modelViewer.render(frameTimeNanos) }
         }
     }
 
-    fun loadModelFromAsset(assetPath: String) {
-        val viewer = modelViewer ?: return
+    fun load(
+        modelSource: ResolvedModelSource,
+        textureFilePath: String?,
+        modelKey: String,
+    ) {
+        val textureKey = textureFilePath ?: ""
+        val loadKey = "$modelKey|$textureKey"
+        if (loadKey == loadedKey) return
+        loadedKey = loadKey
+
+        when (modelSource) {
+            is ResolvedModelSource.Asset -> loadModelFromAsset(modelSource.path)
+            is ResolvedModelSource.Local -> loadModelFromFile(modelSource.path)
+        }
+        textureFilePath?.let { path ->
+            if (File(path).exists()) applyTexture(path)
+        }
+        startRendering()
+    }
+
+    fun resetView() {
+        modelViewer.clearRootTransform()
+        modelViewer.transformToUnitCube()
+        PreviewCamera.resetToHome(manipulator)
+    }
+
+    private fun loadModelFromAsset(assetPath: String) {
         context.assets.open(assetPath).use { stream ->
             val buffer = ByteBuffer.wrap(stream.readBytes())
-            viewer.loadModelGlb(buffer)
-            viewer.transformToUnitCube()
+            modelViewer.loadModelGlb(buffer)
+            modelViewer.transformToUnitCube()
         }
     }
 
-    fun loadModelFromFile(filePath: String) {
-        val viewer = modelViewer ?: return
+    private fun loadModelFromFile(filePath: String) {
         File(filePath).inputStream().use { stream ->
             val buffer = ByteBuffer.wrap(stream.readBytes())
-            viewer.loadModelGlb(buffer)
-            viewer.transformToUnitCube()
+            modelViewer.loadModelGlb(buffer)
+            modelViewer.transformToUnitCube()
         }
     }
 
-    fun applyTexture(localImagePath: String) {
-        val eng = engine ?: return
-        val viewer = modelViewer ?: return
+    private fun applyTexture(localImagePath: String) {
         val bitmap = android.graphics.BitmapFactory.decodeFile(localImagePath) ?: return
-        TextureMapper.applyBaseColorTexture(eng, viewer, bitmap)
+        TextureMapper.applyBaseColorTexture(modelViewer.engine, modelViewer, bitmap)
         bitmap.recycle()
     }
 
     fun startRendering() {
-        if (destroyed) return
+        if (rendering) return
+        rendering = true
         choreographer = Choreographer.getInstance()
         choreographer?.postFrameCallback(frameCallback)
     }
 
-    fun destroy() {
-        if (destroyed) return
-        destroyed = true
+    fun stopRendering() {
+        rendering = false
         choreographer?.removeFrameCallback(frameCallback)
         choreographer = null
-        uiHelper?.detach()
-        uiHelper = null
-        engine?.destroy()
-        engine = null
-        modelViewer = null
     }
 }
