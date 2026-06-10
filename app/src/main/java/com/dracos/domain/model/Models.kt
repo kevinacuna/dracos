@@ -85,5 +85,6 @@ sealed class SyncState {
     data object Idle : SyncState()
     data object Syncing : SyncState()
     data class Success(val result: SyncResult) : SyncState()
+    data class Info(val message: String) : SyncState()
     data class Error(val message: String, val retryable: Boolean) : SyncState()
 }

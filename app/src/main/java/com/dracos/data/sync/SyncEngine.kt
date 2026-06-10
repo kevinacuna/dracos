@@ -127,7 +127,8 @@ class SyncEngine @Inject constructor(
         catalogNodeDao.upsertAll(tree.nodes.map { it.copy(syncedAt = now) })
 
         val products = tree.imageFiles.map { file ->
-            buildProductEntity(file, tree.pathByDriveId)
+            val existing = productDao.getByDriveFileId(file.id)
+            buildProductEntity(file, tree.pathByDriveId, existing)
         }
         productDao.upsertAll(products)
 
@@ -272,6 +273,16 @@ class SyncEngine @Inject constructor(
         return SyncResult(added = added, updated = updated, deleted = deleted, errors = errors)
     }
 
+    suspend fun processAllDownloads(accessToken: String, batchSize: Int = 20): List<SyncError> {
+        val allErrors = mutableListOf<SyncError>()
+        while (syncQueueDao.peek(1).isNotEmpty()) {
+            val batchErrors = processDownloadQueue(accessToken, batchSize)
+            allErrors.addAll(batchErrors)
+            if (batchErrors.isEmpty()) break
+        }
+        return allErrors
+    }
+
     suspend fun processDownloadQueue(accessToken: String, maxItems: Int = 10): List<SyncError> {
         val errors = mutableListOf<SyncError>()
         val queue = syncQueueDao.peek(maxItems)
@@ -327,12 +338,18 @@ class SyncEngine @Inject constructor(
     private fun buildProductEntity(
         file: DriveFile,
         pathByDriveId: Map<String, String>,
+        existing: ProductEntity? = null,
     ): ProductEntity {
         val parentId = file.parents?.firstOrNull().orEmpty()
         val parentPath = pathByDriveId[parentId].orEmpty()
         val fullPath = if (parentPath.isBlank()) file.name else "$parentPath/${file.name}"
         val segments = fullPath.split('/').filter { it.isNotBlank() }
         val folders = segments.dropLast(1)
+        val remoteModified = file.parseModifiedTimeMillis()
+        val localFileExists = existing?.localPath?.let { java.io.File(it).exists() } == true
+        val isCached = existing != null &&
+            existing.modifiedTime >= remoteModified &&
+            localFileExists
 
         return ProductEntity(
             productId = ProductIdGenerator.generate(folders, file.name),
@@ -341,10 +358,13 @@ class SyncEngine @Inject constructor(
             parentFolderDriveId = parentId,
             fullPath = fullPath,
             mimeType = file.mimeType,
-            modifiedTime = file.parseModifiedTimeMillis(),
-            localPath = null,
-            thumbnailPath = null,
-            downloadState = DownloadState.PENDING.name,
+            modifiedTime = remoteModified,
+            localPath = if (isCached) existing.localPath else existing?.localPath,
+            thumbnailPath = existing?.thumbnailPath,
+            downloadState = when {
+                isCached -> DownloadState.CACHED.name
+                else -> DownloadState.PENDING.name
+            },
             productType = ProductType.fromPath(fullPath).name,
             syncedAt = System.currentTimeMillis(),
         )

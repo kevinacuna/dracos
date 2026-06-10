@@ -42,7 +42,7 @@ class SyncWorker @AssistedInject constructor(
         }
 
         val token = authRepository.getAccessToken().getOrNull() ?: return Result.retry()
-        val downloadErrors = syncEngine.processDownloadQueue(token, maxItems = 20)
+        val downloadErrors = syncEngine.processAllDownloads(token)
         val retryableErrors = downloadErrors.count { it.retryable }
 
         return when {

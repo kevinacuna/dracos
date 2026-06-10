@@ -1,5 +1,7 @@
 ﻿package com.dracos.presentation.catalog
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -39,10 +42,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.dracos.R
 import com.dracos.domain.model.CatalogNode
 import com.dracos.domain.model.DownloadState
 import com.dracos.domain.model.ProductItem
@@ -62,9 +67,17 @@ fun CatalogScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
+    val signInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        viewModel.onSignInResult(result.data)
+    }
+
     LaunchedEffect(uiState.syncState) {
-        if (uiState.syncState is SyncState.Error) {
-            snackbar.showSnackbar((uiState.syncState as SyncState.Error).message)
+        when (val state = uiState.syncState) {
+            is SyncState.Error -> snackbar.showSnackbar(state.message)
+            is SyncState.Info -> snackbar.showSnackbar(state.message)
+            else -> Unit
         }
     }
 
@@ -81,6 +94,16 @@ fun CatalogScreen(
                     }
                 },
                 actions = {
+                    if (!uiState.isSignedIn) {
+                        IconButton(
+                            onClick = { signInLauncher.launch(viewModel.createSignInIntent()) },
+                        ) {
+                            Icon(
+                                Icons.Default.AccountCircle,
+                                contentDescription = stringResource(R.string.sign_in_with_google),
+                            )
+                        }
+                    }
                     IconButton(onClick = viewModel::refreshSync) {
                         Icon(Icons.Default.Refresh, contentDescription = "Sync")
                     }
@@ -89,6 +112,17 @@ fun CatalogScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            if (!uiState.isSignedIn) {
+                Text(
+                    text = stringResource(R.string.offline_mode_banner),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+
             if (uiState.syncState is SyncState.Syncing || uiState.isLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -127,7 +161,11 @@ fun CatalogScreen(
 
                 if (uiState.subsections.isEmpty() && uiState.products.isEmpty() && !uiState.isLoading) {
                     item {
-                        EmptyCatalogState(onRetry = viewModel::refreshSync)
+                        EmptyCatalogState(
+                            isSignedIn = uiState.isSignedIn,
+                            onSignIn = { signInLauncher.launch(viewModel.createSignInIntent()) },
+                            onRetry = viewModel::refreshSync,
+                        )
                     }
                 }
             }
@@ -209,7 +247,11 @@ fun ProductGridItem(product: ProductItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun EmptyCatalogState(onRetry: () -> Unit) {
+private fun EmptyCatalogState(
+    isSignedIn: Boolean,
+    onSignIn: () -> Unit,
+    onRetry: () -> Unit,
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth().padding(32.dp),
@@ -217,8 +259,22 @@ private fun EmptyCatalogState(onRetry: () -> Unit) {
         Icon(Icons.Default.Warning, contentDescription = null)
         Text("No catalog data yet", modifier = Modifier.padding(top = 8.dp))
         Text(
-            "Connect to sync from Google Drive, or browse offline cache.",
+            if (isSignedIn) {
+                "Pull to refresh or tap Sync to download designs from Google Drive."
+            } else {
+                "Sign in to sync from Google Drive, or browse previously downloaded designs after signing in once.",
+            },
             style = MaterialTheme.typography.bodySmall,
         )
+        if (!isSignedIn) {
+            Text(
+                text = stringResource(R.string.sign_in_with_google),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .padding(top = 16.dp)
+                    .clickable(onClick = onSignIn),
+            )
+        }
     }
 }

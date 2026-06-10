@@ -29,7 +29,13 @@ class SyncRepositoryImpl @Inject constructor(
         if (syncResult.isSuccess) {
             val token = authRepository.getAccessToken().getOrNull()
             if (token != null) {
-                syncEngine.processDownloadQueue(token)
+                val downloadErrors = syncEngine.processAllDownloads(token)
+                if (downloadErrors.isNotEmpty()) {
+                    val result = syncResult.getOrThrow()
+                    return Result.success(
+                        result.copy(errors = result.errors + downloadErrors),
+                    )
+                }
             }
         }
         return syncResult
