@@ -25,10 +25,12 @@ class AuthRepositoryImpl @Inject constructor(
         Identity.getAuthorizationClient(context)
     }
 
-    override fun isSignedIn(): Boolean = runCatching {
-        val result = Tasks.await(authorizationClient.authorize(buildAuthorizationRequest()))
-        !result.hasResolution() && !result.accessToken.isNullOrBlank()
-    }.getOrDefault(false)
+    override suspend fun isSignedIn(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val result = Tasks.await(authorizationClient.authorize(buildAuthorizationRequest()))
+            !result.hasResolution() && !result.accessToken.isNullOrBlank()
+        }.getOrDefault(false)
+    }
 
     override suspend fun getAccessToken(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {

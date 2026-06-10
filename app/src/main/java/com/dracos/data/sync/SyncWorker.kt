@@ -30,7 +30,7 @@ class SyncWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        if (!authRepository.isSignedIn()) return Result.failure()
+        if (!authRepository.isSignedIn()) return Result.success()
 
         val syncResult = syncEngine.syncIncremental()
         if (syncResult.isFailure) {

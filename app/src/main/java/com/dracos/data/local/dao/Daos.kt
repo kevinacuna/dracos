@@ -19,6 +19,12 @@ interface CatalogNodeDao {
     @Query("SELECT * FROM catalog_nodes WHERE driveId = :driveId LIMIT 1")
     suspend fun getByDriveId(driveId: String): CatalogNodeEntity?
 
+    @Query("SELECT driveId FROM catalog_nodes")
+    suspend fun getAllDriveIds(): List<String>
+
+    @Query("SELECT * FROM catalog_nodes")
+    suspend fun getAllNodes(): List<CatalogNodeEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(nodes: List<CatalogNodeEntity>)
 
@@ -43,6 +49,12 @@ interface ProductDao {
     @Query("SELECT driveFileId, modifiedTime FROM products")
     suspend fun getAllDriveIdsWithModifiedTime(): List<DriveModifiedTime>
 
+    @Query("SELECT COUNT(*) FROM products")
+    suspend fun countAll(): Int
+
+    @Query("SELECT parentFolderDriveId, COUNT(*) AS count FROM products GROUP BY parentFolderDriveId")
+    suspend fun countByParentFolder(): List<ParentFolderCount>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(products: List<ProductEntity>)
 
@@ -62,6 +74,11 @@ interface ProductDao {
 data class DriveModifiedTime(
     val driveFileId: String,
     val modifiedTime: Long,
+)
+
+data class ParentFolderCount(
+    val parentFolderDriveId: String,
+    val count: Int,
 )
 
 @Dao

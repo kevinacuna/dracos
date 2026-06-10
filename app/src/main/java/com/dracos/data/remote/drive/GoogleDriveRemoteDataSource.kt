@@ -33,29 +33,25 @@ class GoogleDriveRemoteDataSource @Inject constructor(
     ): Result<DriveSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
             val auth = bearer(accessToken)
-            val query = "'$rootFolderId' in parents and trashed = false"
-            val allFiles = paginateFiles(auth, query)
-            val descendants = mutableListOf<DriveFile>()
-            val folderIds = allFiles.filter { it.isFolder }.map { it.id }.toMutableSet()
-            folderIds.add(rootFolderId)
+            val allFiles = mutableListOf<DriveFile>()
+            var frontier = listOf(rootFolderId)
+            val visited = mutableSetOf<String>()
 
-            var frontier = folderIds.toList()
             while (frontier.isNotEmpty()) {
                 val batch = frontier.take(BATCH_SIZE)
                 frontier = frontier.drop(BATCH_SIZE)
                 for (folderId in batch) {
-                    if (folderId == rootFolderId && descendants.isNotEmpty()) continue
+                    if (!visited.add(folderId)) continue
                     val childQuery = "'$folderId' in parents and trashed = false"
                     val children = paginateFiles(auth, childQuery)
-                    descendants.addAll(children)
+                    allFiles.addAll(children)
                     frontier += children.filter { it.isFolder }.map { it.id }
                 }
             }
 
-            val combined = (allFiles + descendants).distinctBy { it.id }
             DriveSnapshot(
                 rootFolderId = rootFolderId,
-                files = combined.filter { !it.trashed },
+                files = allFiles.filter { !it.trashed }.distinctBy { it.id },
             )
         }
     }

@@ -51,7 +51,7 @@ class CatalogViewModel @Inject constructor(
 
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     private val _isLoading = MutableStateFlow(false)
-    private val _isSignedIn = MutableStateFlow(authRepository.isSignedIn())
+    private val _isSignedIn = MutableStateFlow(false)
     private var retryAttempt = 0
 
     private val _signInIntentSender = MutableSharedFlow<IntentSender>(extraBufferCapacity = 1)
@@ -90,36 +90,16 @@ class CatalogViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogUiState())
 
     init {
-        if (authRepository.isSignedIn()) {
-            refreshSync()
+        viewModelScope.launch {
+            _isSignedIn.value = authRepository.isSignedIn()
+            if (_isSignedIn.value) {
+                runSync()
+            }
         }
     }
 
     fun startSignIn() {
-        viewModelScope.launch {
-            _isLoading.value = true
-            authRepository.requestSignIn()
-                .onSuccess { request ->
-                    when (request) {
-                        is AuthSignInRequest.ConsentRequired -> {
-                            _isLoading.value = false
-                            _signInIntentSender.emit(request.intentSender)
-                        }
-                        AuthSignInRequest.Completed -> {
-                            _isLoading.value = false
-                            _isSignedIn.value = true
-                            refreshSync()
-                        }
-                    }
-                }
-                .onFailure { error ->
-                    _isLoading.value = false
-                    _syncState.value = SyncState.Error(
-                        message = error.message ?: "Sign-in failed",
-                        retryable = false,
-                    )
-                }
-        }
+        viewModelScope.launch { beginSignIn() }
     }
 
     fun onSignInResult(data: Intent?) {
@@ -129,7 +109,7 @@ class CatalogViewModel @Inject constructor(
             _isLoading.value = false
             _isSignedIn.value = result.isSuccess
             if (result.isSuccess) {
-                refreshSync()
+                runSync()
             } else {
                 _syncState.value = SyncState.Error(
                     message = result.exceptionOrNull()?.message ?: "Sign-in failed",
@@ -140,38 +120,67 @@ class CatalogViewModel @Inject constructor(
     }
 
     fun refreshSync() {
-        if (!authRepository.isSignedIn()) {
-            _isSignedIn.value = false
-            _syncState.value = SyncState.Info(
-                "Showing offline cache. Sign in to sync and download designs from Google Drive.",
-            )
-            return
-        }
-        _isSignedIn.value = true
         viewModelScope.launch {
-            _isLoading.value = true
-            _syncState.value = SyncState.Syncing
-            val result = syncRepository.syncIncremental()
-            _isLoading.value = false
-            _syncState.value = result.fold(
-                onSuccess = { SyncState.Success(it) },
-                onFailure = { error ->
-                    SyncState.Error(
-                        message = error.message ?: "Sync failed",
-                        retryable = DriveApiErrors.isRetryable(error),
-                    )
-                },
-            )
-            if (result.isFailure && retryAttempt < MAX_UI_RETRIES) {
-                val error = result.exceptionOrNull()
-                if (error != null && DriveApiErrors.isRetryable(error)) {
-                    delay(computeRetryDelayMs(retryAttempt))
-                    retryAttempt++
-                    refreshSync()
-                }
-            } else if (result.isSuccess) {
-                retryAttempt = 0
+            val signedIn = authRepository.isSignedIn()
+            _isSignedIn.value = signedIn
+            if (!signedIn) {
+                _syncState.value = SyncState.Info("Sign in with Google to sync from Drive.")
+                beginSignIn()
+                return@launch
             }
+            runSync()
+        }
+    }
+
+    private suspend fun beginSignIn() {
+        _isLoading.value = true
+        authRepository.requestSignIn()
+            .onSuccess { request ->
+                when (request) {
+                    is AuthSignInRequest.ConsentRequired -> {
+                        _isLoading.value = false
+                        _signInIntentSender.emit(request.intentSender)
+                    }
+                    AuthSignInRequest.Completed -> {
+                        _isLoading.value = false
+                        _isSignedIn.value = true
+                        runSync()
+                    }
+                }
+            }
+            .onFailure { error ->
+                _isLoading.value = false
+                _syncState.value = SyncState.Error(
+                    message = error.message ?: "Sign-in failed",
+                    retryable = false,
+                )
+            }
+    }
+
+    private suspend fun runSync() {
+        _isSignedIn.value = true
+        _isLoading.value = true
+        _syncState.value = SyncState.Syncing
+        val result = syncRepository.syncIncremental()
+        _isLoading.value = false
+        _syncState.value = result.fold(
+            onSuccess = { SyncState.Success(it) },
+            onFailure = { error ->
+                SyncState.Error(
+                    message = error.message ?: "Sync failed",
+                    retryable = DriveApiErrors.isRetryable(error),
+                )
+            },
+        )
+        if (result.isFailure && retryAttempt < MAX_UI_RETRIES) {
+            val error = result.exceptionOrNull()
+            if (error != null && DriveApiErrors.isRetryable(error)) {
+                delay(computeRetryDelayMs(retryAttempt))
+                retryAttempt++
+                runSync()
+            }
+        } else if (result.isSuccess) {
+            retryAttempt = 0
         }
     }
 

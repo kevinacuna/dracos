@@ -22,7 +22,7 @@ interface SyncRepository {
 }
 
 interface AuthRepository {
-    fun isSignedIn(): Boolean
+    suspend fun isSignedIn(): Boolean
     suspend fun getAccessToken(): Result<String>
     suspend fun requestSignIn(): Result<AuthSignInRequest>
     fun completeSignInFromIntent(data: Intent?): Result<Unit>

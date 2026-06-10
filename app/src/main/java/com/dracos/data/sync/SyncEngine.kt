@@ -101,7 +101,7 @@ class SyncEngine @Inject constructor(
         sharedDriveId: String?,
         syncState: SyncStateEntity,
     ): SyncResult {
-        if (syncState.driveChangeToken.isNullOrBlank()) {
+        if (syncState.driveChangeToken.isNullOrBlank() || needsFullResync(rootId)) {
             return performFullSync(accessToken, rootId, sharedDriveId)
         }
         return try {
@@ -113,6 +113,13 @@ class SyncEngine @Inject constructor(
                 throw error
             }
         }
+    }
+
+    /** Detects catalogs built only from shallow incremental updates (nested tree never crawled). */
+    private suspend fun needsFullResync(rootId: String): Boolean {
+        val nodes = catalogNodeDao.getAllNodes()
+        if (nodes.isEmpty()) return false
+        return nodes.any { it.path.contains(rootId) }
     }
 
     private suspend fun performFullSync(
@@ -140,6 +147,7 @@ class SyncEngine @Inject constructor(
         }
         productDao.deleteNotIn(activeFileIds.ifEmpty { listOf("__none__") })
         catalogNodeDao.deleteNotIn(tree.nodes.map { it.driveId }.ifEmpty { listOf("__none__") })
+        refreshFolderCounts()
 
         val downloadQueue = products
             .filter { it.downloadState != DownloadState.CACHED.name }
@@ -169,10 +177,7 @@ class SyncEngine @Inject constructor(
         syncState: SyncStateEntity,
         sharedDriveId: String?,
     ): SyncResult {
-        val knownFolders = catalogNodeDao.getByDriveId(rootId)?.let { setOf(rootId) }
-            ?: setOf(rootId)
-        val allNodes = mutableSetOf<String>()
-        allNodes.addAll(knownFolders)
+        val knownFolders = (catalogNodeDao.getAllDriveIds() + rootId).toMutableSet()
 
         var added = 0
         var updated = 0
@@ -183,84 +188,88 @@ class SyncEngine @Inject constructor(
             accessToken,
             syncState.driveChangeToken!!,
             rootId,
-            allNodes,
+            knownFolders,
             sharedDriveId,
         ).getOrThrow()
 
         for (change in batch.changes) {
-            when {
-                change.removed -> {
-                    val fileId = change.fileId ?: continue
-                    val existing = productDao.getByDriveFileId(fileId)
-                    if (existing != null) {
-                        fileStorage.deleteDesign(existing.localPath)
-                        productDao.deleteByDriveFileId(fileId)
-                        deleted++
-                    }
+            if (change.removed) {
+                val fileId = change.fileId ?: continue
+                val existing = productDao.getByDriveFileId(fileId)
+                if (existing != null) {
+                    fileStorage.deleteDesign(existing.localPath)
+                    productDao.deleteByDriveFileId(fileId)
+                    deleted++
                 }
-                change.file?.isFolder == true -> {
-                    val file = change.file
-                    val path = resolvePath(file, rootId)
-                    catalogNodeDao.upsertAll(
-                        listOf(
-                            CatalogNodeEntity(
-                                driveId = file.id,
-                                name = file.name,
-                                parentDriveId = file.parents?.firstOrNull(),
-                                depth = path.count { it == '/' },
-                                path = path,
-                                modifiedTime = file.parseModifiedTimeMillis(),
-                                childCount = 0,
-                                productCount = 0,
-                                syncedAt = System.currentTimeMillis(),
-                            ),
-                        ),
-                    )
-                    added++
-                }
-                change.file?.isImage == true -> {
-                    val file = change.file
-                    val path = resolvePath(file, rootId)
-                    val segments = path.split('/').filter { it.isNotBlank() }
-                    val folders = segments.dropLast(1)
-                    val productId = ProductIdGenerator.generate(folders, file.name)
-                    val existing = productDao.getByDriveFileId(file.id)
-                    val remoteModified = file.parseModifiedTimeMillis()
+                continue
+            }
+            val file = change.file ?: continue
+            if (!file.isFolder) continue
 
-                    val entity = ProductEntity(
-                        productId = productId,
-                        driveFileId = file.id,
+            val path = resolvePath(file, rootId)
+            catalogNodeDao.upsertAll(
+                listOf(
+                    CatalogNodeEntity(
+                        driveId = file.id,
                         name = file.name,
-                        parentFolderDriveId = file.parents?.firstOrNull() ?: rootId,
-                        fullPath = path,
-                        mimeType = file.mimeType,
-                        modifiedTime = remoteModified,
-                        localPath = existing?.localPath,
-                        thumbnailPath = existing?.thumbnailPath,
-                        downloadState = if (existing != null && existing.modifiedTime >= remoteModified && existing.localPath != null) {
-                            DownloadState.CACHED.name
-                        } else {
-                            DownloadState.PENDING.name
-                        },
-                        productType = ProductType.fromPath(path).name,
+                        parentDriveId = file.parents?.firstOrNull(),
+                        depth = path.count { it == '/' },
+                        path = path,
+                        modifiedTime = file.parseModifiedTimeMillis(),
+                        childCount = 0,
+                        productCount = 0,
                         syncedAt = System.currentTimeMillis(),
-                    )
-                    productDao.upsertAll(listOf(entity))
+                    ),
+                ),
+            )
+            knownFolders.add(file.id)
+            added++
+        }
 
-                    if (existing == null) {
-                        added++
-                        syncQueueDao.enqueue(
-                            listOf(SyncQueueEntity(driveFileId = file.id, operation = OP_DOWNLOAD)),
-                        )
-                    } else if (existing.modifiedTime < remoteModified) {
-                        updated++
-                        syncQueueDao.enqueue(
-                            listOf(SyncQueueEntity(driveFileId = file.id, operation = OP_DOWNLOAD)),
-                        )
-                    }
-                }
+        for (change in batch.changes) {
+            if (change.removed || change.file?.isImage != true) continue
+            val file = change.file
+            val path = resolvePath(file, rootId)
+            val segments = path.split('/').filter { it.isNotBlank() }
+            val folders = segments.dropLast(1)
+            val productId = ProductIdGenerator.generate(folders, file.name)
+            val existing = productDao.getByDriveFileId(file.id)
+            val remoteModified = file.parseModifiedTimeMillis()
+
+            val entity = ProductEntity(
+                productId = productId,
+                driveFileId = file.id,
+                name = file.name,
+                parentFolderDriveId = file.parents?.firstOrNull() ?: rootId,
+                fullPath = path,
+                mimeType = file.mimeType,
+                modifiedTime = remoteModified,
+                localPath = existing?.localPath,
+                thumbnailPath = existing?.thumbnailPath,
+                downloadState = if (existing != null && existing.modifiedTime >= remoteModified && existing.localPath != null) {
+                    DownloadState.CACHED.name
+                } else {
+                    DownloadState.PENDING.name
+                },
+                productType = ProductType.fromPath(path).name,
+                syncedAt = System.currentTimeMillis(),
+            )
+            productDao.upsertAll(listOf(entity))
+
+            if (existing == null) {
+                added++
+                syncQueueDao.enqueue(
+                    listOf(SyncQueueEntity(driveFileId = file.id, operation = OP_DOWNLOAD)),
+                )
+            } else if (existing.modifiedTime < remoteModified) {
+                updated++
+                syncQueueDao.enqueue(
+                    listOf(SyncQueueEntity(driveFileId = file.id, operation = OP_DOWNLOAD)),
+                )
             }
         }
+
+        refreshFolderCounts()
 
         syncStateDao.upsert(
             syncState.copy(
@@ -370,9 +379,34 @@ class SyncEngine @Inject constructor(
         )
     }
 
-    private fun resolvePath(file: DriveFile, rootId: String): String {
-        val parent = file.parents?.firstOrNull() ?: rootId
-        return "${parent}/${file.name}"
+    private suspend fun resolvePath(file: DriveFile, rootId: String): String {
+        val parentId = file.parents?.firstOrNull() ?: rootId
+        if (parentId == rootId) return file.name
+        val parentPath = catalogNodeDao.getByDriveId(parentId)?.path ?: return file.name
+        return "$parentPath/${file.name}"
+    }
+
+    private suspend fun refreshFolderCounts() {
+        val nodes = catalogNodeDao.getAllNodes()
+        if (nodes.isEmpty()) return
+
+        val childCounts = nodes
+            .mapNotNull { it.parentDriveId }
+            .groupingBy { it }
+            .eachCount()
+        val productCounts = productDao.countByParentFolder()
+            .associate { it.parentFolderDriveId to it.count }
+        val now = System.currentTimeMillis()
+
+        catalogNodeDao.upsertAll(
+            nodes.map { node ->
+                node.copy(
+                    childCount = childCounts[node.driveId] ?: 0,
+                    productCount = productCounts[node.driveId] ?: 0,
+                    syncedAt = now,
+                )
+            },
+        )
     }
 
     companion object {

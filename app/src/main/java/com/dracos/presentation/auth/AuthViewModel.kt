@@ -28,11 +28,17 @@ class AuthViewModel @Inject constructor(
     private val authRepository: AuthRepository,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(AuthUiState(isSignedIn = authRepository.isSignedIn()))
+    private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
     private val _signInIntentSender = MutableSharedFlow<IntentSender>(extraBufferCapacity = 1)
     val signInIntentSender: SharedFlow<IntentSender> = _signInIntentSender.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSignedIn = authRepository.isSignedIn()) }
+        }
+    }
 
     fun startSignIn() {
         viewModelScope.launch {

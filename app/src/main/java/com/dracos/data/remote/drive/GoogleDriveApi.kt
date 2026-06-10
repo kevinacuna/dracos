@@ -58,6 +58,7 @@ interface GoogleDriveApi {
         @Query("fields") fields: String = FIELDS_LIST,
         @Query("pageSize") pageSize: Int = 1000,
         @Query("pageToken") pageToken: String? = null,
+        @Query("corpora") corpora: String = "user",
         @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
         @Query("includeItemsFromAllDrives") includeItemsFromAllDrives: Boolean = true,
     ): DriveFileListResponse
