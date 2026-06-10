@@ -19,6 +19,7 @@ import com.dracos.domain.model.ProductType
 import com.dracos.domain.model.SyncError
 import com.dracos.domain.model.SyncResult
 import com.dracos.domain.repository.AuthRepository
+import com.dracos.domain.util.DriveFolderId
 import com.dracos.domain.util.ProductIdGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -58,7 +59,7 @@ class SyncEngine @Inject constructor(
             )
         }
         val accessToken = tokenResult.getOrThrow()
-        val rootId = BuildConfig.DRIVE_ROOT_FOLDER_ID
+        val rootId = DriveFolderId.normalize(BuildConfig.DRIVE_ROOT_FOLDER_ID)
         val syncState = syncStateDao.get() ?: SyncStateEntity(
             lastFullSyncTime = null,
             lastIncrementalSyncTime = null,

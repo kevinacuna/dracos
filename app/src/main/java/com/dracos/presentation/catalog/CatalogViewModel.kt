@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dracos.BuildConfig
+import com.dracos.domain.util.DriveFolderId
 import com.dracos.domain.model.CatalogNode
 import com.dracos.domain.model.ProductItem
 import com.dracos.domain.model.SyncState
@@ -53,7 +54,7 @@ class CatalogViewModel @Inject constructor(
             catalogRepository.observeChildNodes(folderDriveId)
         },
         catalogRepository.observeProductsInFolder(
-            folderDriveId ?: BuildConfig.DRIVE_ROOT_FOLDER_ID,
+            folderDriveId ?: DriveFolderId.normalize(BuildConfig.DRIVE_ROOT_FOLDER_ID),
         ),
         _syncState,
         syncRepository.observeLastSyncTime(),

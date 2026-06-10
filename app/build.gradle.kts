@@ -18,10 +18,11 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        val driveRootFolderId = project.findProperty("DRIVE_ROOT_FOLDER_ID") as String?
-        check(!driveRootFolderId.isNullOrBlank()) {
+        val driveRootFolderIdRaw = project.findProperty("DRIVE_ROOT_FOLDER_ID") as String?
+        check(!driveRootFolderIdRaw.isNullOrBlank()) {
             "DRIVE_ROOT_FOLDER_ID is not set. Copy .env.example to .env and add your Google Drive folder ID."
         }
+        val driveRootFolderId = normalizeDriveFolderId(driveRootFolderIdRaw)
         buildConfigField("String", "DRIVE_ROOT_FOLDER_ID", "\"$driveRootFolderId\"")
     }
 
@@ -100,4 +101,22 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+/** Accepts a bare Drive folder ID or a full folder URL from .env. */
+fun normalizeDriveFolderId(raw: String): String {
+    val trimmed = raw.trim().trim('"', '\'')
+    val foldersMarker = "/folders/"
+    val markerIndex = trimmed.indexOf(foldersMarker)
+    if (markerIndex >= 0) {
+        return trimmed
+            .substring(markerIndex + foldersMarker.length)
+            .substringBefore('?')
+            .substringBefore('/')
+            .trim()
+    }
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        error("Could not parse DRIVE_ROOT_FOLDER_ID from URL: $trimmed")
+    }
+    return trimmed
 }

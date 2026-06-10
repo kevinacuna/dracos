@@ -4,6 +4,7 @@ import com.dracos.BuildConfig
 import com.dracos.data.local.dao.CatalogNodeDao
 import com.dracos.data.local.dao.ProductDao
 import com.dracos.data.local.mapper.toDomain
+import com.dracos.domain.util.DriveFolderId
 import com.dracos.domain.model.CatalogNode
 import com.dracos.domain.model.ProductItem
 import com.dracos.domain.repository.CatalogRepository
@@ -19,7 +20,7 @@ class CatalogRepositoryImpl @Inject constructor(
 ) : CatalogRepository {
 
     override fun observeRootNodes(): Flow<List<CatalogNode>> =
-        catalogNodeDao.observeChildNodes(BuildConfig.DRIVE_ROOT_FOLDER_ID)
+        catalogNodeDao.observeChildNodes(DriveFolderId.normalize(BuildConfig.DRIVE_ROOT_FOLDER_ID))
             .map { list -> list.map { it.toDomain() } }
 
     override fun observeChildNodes(parentId: String): Flow<List<CatalogNode>> =
