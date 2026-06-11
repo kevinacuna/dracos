@@ -94,6 +94,32 @@ test-results/
 jacoco/
 .jacoco/
 
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.Python
+.venv/
+venv/
+env/
+ENV/
+*.egg
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+htmlcov/
+.nox/
+*.whl
+
+# Python script test / temp outputs (regenerate locally)
+scripts/_test_*.glb
+
 # Backup / swap files
 *~
 *.swp
