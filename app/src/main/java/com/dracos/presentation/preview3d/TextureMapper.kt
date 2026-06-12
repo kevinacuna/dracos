@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
+import androidx.core.graphics.withClip
 import com.google.android.filament.Engine
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Texture
@@ -21,18 +22,22 @@ import kotlin.math.roundToInt
 
 /**
  * Maps a 2D design bitmap onto the 3D model's base color channel.
- * Mug models receive a white 1024x1024 atlas with the design centered on the
- * printable outer-wall UV island (see scripts/generate_cup_glb.py).
+ * Mug models receive a white 1024x1024 atlas with the design mapped to the
+ * full outer-wall UV island, handle excluded (see scripts/generate_cup_glb.py).
  */
 object TextureMapper {
 
-    private const val MUG_TEXTURE_SIZE = 1024
+    private const val MUG_TEXTURE_SIZE = 2040
     private const val MUG_PRINT_U_MIN = 0.55f
     private const val MUG_PRINT_U_MAX = 0.98f
     private const val MUG_PRINT_V_MIN = 0.40f
     private const val MUG_PRINT_V_MAX = 0.84f
-    private const val MUG_DESIGN_MARGIN_HORIZONTAL = 0.05f
-    private const val MUG_DESIGN_MARGIN_VERTICAL = 0.10f
+    private const val MUG_DESIGN_MARGIN_HORIZONTAL = 0f
+    private const val MUG_DESIGN_MARGIN_VERTICAL = 0f
+
+    /** Nudge the design on the 1024×1024 atlas (+right / +down, in pixels). */
+    private const val MUG_DESIGN_OFFSET_X = -400
+    private const val MUG_DESIGN_OFFSET_Y = -500
 
     fun applyBaseColorTextureFromFile(
         engine: Engine,
@@ -117,19 +122,20 @@ object TextureMapper {
         val scaledHeight = (design.height * scale).roundToInt().coerceAtLeast(1)
         val scaledDesign = design.scale(scaledWidth, scaledHeight)
 
-        val offsetX = -200   // + moves right, - moves left
-        val offsetY = -180  // + moves down, - moves up
-
-        val drawLeft = (destRect.centerX() - scaledWidth / 2f).roundToInt() + offsetX
-        val drawTop = (destRect.centerY() - scaledHeight / 2f).roundToInt() + offsetY
+        val drawLeft = (destRect.centerX() - scaledWidth / 2f).roundToInt() + MUG_DESIGN_OFFSET_X
+        val drawTop = (destRect.centerY() - scaledHeight / 2f).roundToInt() + MUG_DESIGN_OFFSET_Y
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(
-            scaledDesign,
-            Rect(0, 0, scaledDesign.width, scaledDesign.height),
-            Rect(drawLeft, drawTop, drawLeft + scaledWidth, drawTop + scaledHeight),
-            paint,
-        )
+        // Handle, inner wall, and rim sample WHITE_UV at the atlas corner; clip so the
+        // design stays on the outer-wall island only (full circumference, handle excluded).
+        canvas.withClip(islandLeft, islandTop, islandRight, islandBottom) {
+            drawBitmap(
+                scaledDesign,
+                Rect(0, 0, scaledDesign.width, scaledDesign.height),
+                Rect(drawLeft, drawTop, drawLeft + scaledWidth, drawTop + scaledHeight),
+                paint,
+            )
+        }
         if (scaledDesign !== design) {
             scaledDesign.recycle()
         }
