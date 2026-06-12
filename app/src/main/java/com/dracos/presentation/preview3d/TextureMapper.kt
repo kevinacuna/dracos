@@ -10,6 +10,7 @@ import android.graphics.RectF
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.core.graphics.withClip
+import androidx.core.graphics.withTranslation
 import com.google.android.filament.Engine
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Texture
@@ -28,17 +29,20 @@ import kotlin.math.roundToInt
 object TextureMapper {
 
     private const val MUG_TEXTURE_SIZE = 1024
-    // Must match PRINT_UV_* in scripts/generate_cup_glb.py and cup.glb CORTEX island.
-    private const val MUG_PRINT_U_MIN = 0.45f
-    private const val MUG_PRINT_U_MAX = 1.05f
-    private const val MUG_PRINT_V_MIN = 0.40f
-    private const val MUG_PRINT_V_MAX = 0.54f
+    // Must match PRINT_UV_* in scripts/generate_cup_glb.py and cup.glb TEXT COORD_0 island.
+    private const val MUG_PRINT_U_MIN = 0.50f
+    private const val MUG_PRINT_U_MAX = 0.93f
+    private const val MUG_PRINT_V_MIN = 0.20f
+    private const val MUG_PRINT_V_MAX = 0.58f
     private const val MUG_DESIGN_MARGIN_HORIZONTAL = 0f
     private const val MUG_DESIGN_MARGIN_VERTICAL = 0f
 
     /** Nudge the design on the 1024×1024 atlas (+right / +down, in pixels). */
     private const val MUG_DESIGN_OFFSET_X = 0
     private const val MUG_DESIGN_OFFSET_Y = 0
+
+    /** Flip horizontally so text reads correctly on the wrapped mug exterior. */
+    private const val MUG_MIRROR_HORIZONTAL = true
 
     fun applyBaseColorTextureFromFile(
         engine: Engine,
@@ -127,15 +131,19 @@ object TextureMapper {
         val drawTop = (destRect.centerY() - scaledHeight / 2f).roundToInt() + MUG_DESIGN_OFFSET_Y
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val src = Rect(0, 0, scaledDesign.width, scaledDesign.height)
+        val dst = Rect(drawLeft, drawTop, drawLeft + scaledWidth, drawTop + scaledHeight)
         // Handle, inner wall, and rim sample WHITE_UV at the atlas corner; clip so the
         // design stays on the outer-wall island only (full circumference, handle excluded).
         canvas.withClip(islandLeft, islandTop, islandRight, islandBottom) {
-            drawBitmap(
-                scaledDesign,
-                Rect(0, 0, scaledDesign.width, scaledDesign.height),
-                Rect(drawLeft, drawTop, drawLeft + scaledWidth, drawTop + scaledHeight),
-                paint,
-            )
+            if (MUG_MIRROR_HORIZONTAL) {
+                withTranslation(dst.right.toFloat(), dst.top.toFloat()) {
+                    scale(-1f, 1f)
+                    drawBitmap(scaledDesign, src, Rect(0, 0, dst.width(), dst.height()), paint)
+                }
+            } else {
+                drawBitmap(scaledDesign, src, dst, paint)
+            }
         }
         if (scaledDesign !== design) {
             scaledDesign.recycle()
