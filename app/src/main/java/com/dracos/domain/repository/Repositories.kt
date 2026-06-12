@@ -17,6 +17,7 @@ interface CatalogRepository {
 interface SyncRepository {
     fun observeLastSyncTime(): Flow<Long?>
     suspend fun syncIncremental(): Result<SyncResult>
+    suspend fun syncFull(): Result<SyncResult>
     suspend fun scheduleBackgroundSync()
     suspend fun cancelBackgroundSync()
 }

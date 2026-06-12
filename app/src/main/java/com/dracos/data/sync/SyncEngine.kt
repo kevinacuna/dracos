@@ -55,7 +55,7 @@ class SyncEngine @Inject constructor(
     private val modelFileStorage: ModelFileStorage,
     private val productModelResolver: ProductModelResolver,
 ) {
-    suspend fun syncIncremental(): Result<SyncResult> = withContext(Dispatchers.IO) {
+    suspend fun syncIncremental(forceFullSync: Boolean = false): Result<SyncResult> = withContext(Dispatchers.IO) {
         val tokenResult = authRepository.getAccessToken()
         if (tokenResult.isFailure) {
             return@withContext Result.failure(
@@ -78,7 +78,11 @@ class SyncEngine @Inject constructor(
         }
 
         runCatching {
-            syncWithRecovery(accessToken, rootId, sharedDriveId, syncState)
+            if (forceFullSync) {
+                performFullSync(accessToken, rootId, sharedDriveId)
+            } else {
+                syncWithRecovery(accessToken, rootId, sharedDriveId, syncState)
+            }
         }.also { result ->
             result.onFailure { error ->
                 syncStateDao.upsert(
@@ -189,6 +193,9 @@ class SyncEngine @Inject constructor(
         sharedDriveId: String?,
     ): SyncResult {
         val knownFolders = (catalogNodeDao.getAllDriveIds() + rootId).toMutableSet()
+        val knownProductFileIds = productDao.getAllDriveIdsWithModifiedTime()
+            .map { it.driveFileId }
+            .toSet()
 
         var added = 0
         var updated = 0
@@ -200,6 +207,7 @@ class SyncEngine @Inject constructor(
             syncState.driveChangeToken!!,
             rootId,
             knownFolders,
+            knownProductFileIds,
             sharedDriveId,
         ).getOrThrow()
 
@@ -211,6 +219,11 @@ class SyncEngine @Inject constructor(
                     fileStorage.deleteDesign(existing.localPath)
                     productDao.deleteByDriveFileId(fileId)
                     deleted++
+                    continue
+                }
+                val folder = catalogNodeDao.getByDriveId(fileId)
+                if (folder != null) {
+                    deleted += deleteFolderSubtree(folder)
                 }
                 continue
             }
@@ -486,6 +499,25 @@ class SyncEngine @Inject constructor(
         if (parentId == rootId) return file.name
         val parentPath = catalogNodeDao.getByDriveId(parentId)?.path ?: return file.name
         return "$parentPath/${file.name}"
+    }
+
+    private suspend fun deleteFolderSubtree(folder: CatalogNodeEntity): Int {
+        val pathPrefix = "${folder.path}/"
+        val nodesToDelete = catalogNodeDao.getAllNodes()
+            .filter { it.driveId == folder.driveId || it.path.startsWith(pathPrefix) }
+        val folderIds = nodesToDelete.map { it.driveId }.toSet()
+        val productsToDelete = productDao.getAllWithFullPathPrefix(pathPrefix)
+
+        productsToDelete.forEach { product ->
+            fileStorage.deleteDesign(product.localPath)
+            productDao.deleteByDriveFileId(product.driveFileId)
+        }
+        val remainingNodeIds = catalogNodeDao.getAllDriveIds().filter { it !in folderIds }
+        catalogNodeDao.deleteNotIn(remainingNodeIds.ifEmpty { listOf("__none__") })
+        nodesToDelete.forEach { node ->
+            modelFileStorage.deleteCategoryModel(node.driveId)
+        }
+        return productsToDelete.size + nodesToDelete.size
     }
 
     private suspend fun refreshFolderCounts() {

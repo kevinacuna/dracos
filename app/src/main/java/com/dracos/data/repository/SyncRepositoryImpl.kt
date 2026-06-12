@@ -24,8 +24,14 @@ class SyncRepositoryImpl @Inject constructor(
     override fun observeLastSyncTime(): Flow<Long?> =
         syncStateDao.observe().map { it?.lastIncrementalSyncTime }
 
-    override suspend fun syncIncremental(): Result<SyncResult> {
-        val syncResult = syncEngine.syncIncremental()
+    override suspend fun syncIncremental(): Result<SyncResult> =
+        syncWithDownloads(forceFullSync = false)
+
+    override suspend fun syncFull(): Result<SyncResult> =
+        syncWithDownloads(forceFullSync = true)
+
+    private suspend fun syncWithDownloads(forceFullSync: Boolean): Result<SyncResult> {
+        val syncResult = syncEngine.syncIncremental(forceFullSync = forceFullSync)
         if (syncResult.isSuccess) {
             val token = authRepository.getAccessToken().getOrNull()
             if (token != null) {

@@ -128,7 +128,7 @@ class CatalogViewModel @Inject constructor(
                 beginSignIn()
                 return@launch
             }
-            runSync()
+            runSync(forceFullSync = true)
         }
     }
 
@@ -157,11 +157,15 @@ class CatalogViewModel @Inject constructor(
             }
     }
 
-    private suspend fun runSync() {
+    private suspend fun runSync(forceFullSync: Boolean = false) {
         _isSignedIn.value = true
         _isLoading.value = true
         _syncState.value = SyncState.Syncing
-        val result = syncRepository.syncIncremental()
+        val result = if (forceFullSync) {
+            syncRepository.syncFull()
+        } else {
+            syncRepository.syncIncremental()
+        }
         _isLoading.value = false
         _syncState.value = result.fold(
             onSuccess = { SyncState.Success(it) },
@@ -177,7 +181,7 @@ class CatalogViewModel @Inject constructor(
             if (error != null && DriveApiErrors.isRetryable(error)) {
                 delay(computeRetryDelayMs(retryAttempt))
                 retryAttempt++
-                runSync()
+                runSync(forceFullSync = forceFullSync)
             }
         } else if (result.isSuccess) {
             retryAttempt = 0

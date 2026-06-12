@@ -64,6 +64,7 @@ class GoogleDriveRemoteDataSource @Inject constructor(
         pageToken: String,
         rootFolderId: String,
         knownFolderIds: Set<String>,
+        knownProductFileIds: Set<String>,
         sharedDriveId: String? = null,
     ): Result<DriveChangesBatch> = withContext(Dispatchers.IO) {
         runCatching {
@@ -82,7 +83,10 @@ class GoogleDriveRemoteDataSource @Inject constructor(
             val relevant = changes.filter { change ->
                 val file = change.file
                 when {
-                    change.removed -> change.fileId in knownFolderIds
+                    change.removed -> {
+                        val id = change.fileId ?: return@filter false
+                        id in knownFolderIds || id in knownProductFileIds
+                    }
                     file == null -> false
                     file.isFolder -> isUnderRoot(file, rootFolderId, knownFolderIds)
                     file.isCategoryModel -> file.parents?.any { it in knownFolderIds } == true
