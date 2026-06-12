@@ -31,13 +31,13 @@ object TextureMapper {
     private const val MUG_PRINT_U_MIN = 0.55f
     private const val MUG_PRINT_U_MAX = 1.28f
     private const val MUG_PRINT_V_MIN = 0.40f
-    private const val MUG_PRINT_V_MAX = 0.84f
+    private const val MUG_PRINT_V_MAX = 0.77f
     private const val MUG_DESIGN_MARGIN_HORIZONTAL = 0f
     private const val MUG_DESIGN_MARGIN_VERTICAL = 0f
 
     /** Nudge the design on the 1024×1024 atlas (+right / +down, in pixels). */
     private const val MUG_DESIGN_OFFSET_X = -400
-    private const val MUG_DESIGN_OFFSET_Y = -500
+    private const val MUG_DESIGN_OFFSET_Y = -400
 
     fun applyBaseColorTextureFromFile(
         engine: Engine,
