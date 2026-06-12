@@ -29,6 +29,9 @@ class CatalogRepositoryImpl @Inject constructor(
     override fun observeProductsInFolder(folderDriveId: String): Flow<List<ProductItem>> =
         productDao.observeByFolder(folderDriveId).map { list -> list.map { it.toDomain() } }
 
+    override fun observeProductById(productId: String): Flow<ProductItem?> =
+        productDao.observeById(productId).map { entity -> entity?.toDomain() }
+
     override suspend fun getProductById(productId: String): ProductItem? =
         productDao.getById(productId)?.toDomain()
 

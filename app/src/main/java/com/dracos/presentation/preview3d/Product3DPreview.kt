@@ -184,9 +184,7 @@ private class FilamentPreviewHolder(
     }
 
     private fun applyTexture(localImagePath: String) {
-        val bitmap = android.graphics.BitmapFactory.decodeFile(localImagePath) ?: return
-        TextureMapper.applyBaseColorTexture(modelViewer.engine, modelViewer, bitmap)
-        bitmap.recycle()
+        TextureMapper.applyBaseColorTextureFromFile(modelViewer.engine, modelViewer, localImagePath)
     }
 
     fun startRendering() {

@@ -43,6 +43,9 @@ interface ProductDao {
     @Query("SELECT * FROM products WHERE productId = :id LIMIT 1")
     suspend fun getById(id: String): ProductEntity?
 
+    @Query("SELECT * FROM products WHERE productId = :id LIMIT 1")
+    fun observeById(id: String): Flow<ProductEntity?>
+
     @Query("SELECT * FROM products WHERE driveFileId = :driveFileId LIMIT 1")
     suspend fun getByDriveFileId(driveFileId: String): ProductEntity?
 

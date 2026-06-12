@@ -10,6 +10,7 @@ interface CatalogRepository {
     fun observeRootNodes(): Flow<List<CatalogNode>>
     fun observeChildNodes(parentId: String): Flow<List<CatalogNode>>
     fun observeProductsInFolder(folderDriveId: String): Flow<List<ProductItem>>
+    fun observeProductById(productId: String): Flow<ProductItem?>
     suspend fun getProductById(productId: String): ProductItem?
     suspend fun getNodeByDriveId(driveId: String): CatalogNode?
 }
