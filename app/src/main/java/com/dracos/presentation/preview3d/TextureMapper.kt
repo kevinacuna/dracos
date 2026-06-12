@@ -30,7 +30,7 @@ object TextureMapper {
     private const val MUG_TEXTURE_SIZE = 2040
     private const val MUG_PRINT_U_MIN = 0.55f
     private const val MUG_PRINT_U_MAX = 1.28f
-    private const val MUG_PRINT_V_MIN = 0.40f
+    private const val MUG_PRINT_V_MIN = 0.18f
     private const val MUG_PRINT_V_MAX = 0.77f
     private const val MUG_DESIGN_MARGIN_HORIZONTAL = 0f
     private const val MUG_DESIGN_MARGIN_VERTICAL = 0f
