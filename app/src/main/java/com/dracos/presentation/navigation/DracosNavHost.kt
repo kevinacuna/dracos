@@ -25,9 +25,7 @@ fun DracosNavHost(
         composable<CatalogRoute.Landing> {
             LandingScreen(
                 onContinue = {
-                    navController.navigate(CatalogRoute.Root) {
-                        popUpTo(CatalogRoute.Landing) { inclusive = true }
-                    }
+                    navController.navigate(CatalogRoute.Root)
                 },
             )
         }
@@ -45,7 +43,7 @@ fun DracosNavHost(
                 onProductClick = { product ->
                     navController.navigate(CatalogRoute.ProductDetail(product.id))
                 },
-                onBack = null,
+                onBack = { navController.popBackStack() },
             )
         }
 
