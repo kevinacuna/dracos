@@ -12,7 +12,7 @@ import java.nio.ByteBuffer
 /**
  * Configures multi-source lighting so GLB previews (cup, shirt, generic) stay readable on device.
  *
- * - Image-based lighting + skybox from bundled KTX environment maps
+ * - Image-based lighting + Skybox from bundled KTX environment maps
  * - Key / fill / rim directional lights from different angles
  * - Tuned view post-processing (FXAA, ambient occlusion)
  */
@@ -23,12 +23,11 @@ object FilamentSceneLighting {
     private const val SKYBOX_ASSET = "$ENV_FOLDER/default_env_skybox.ktx"
     private const val IBL_INTENSITY = 45_000f
 
-    fun setup(context: Context, modelViewer: ModelViewer): LightingHandles {
+    fun setup(context: Context, modelViewer: ModelViewer) {
         configureView(modelViewer)
         tuneKeyLight(modelViewer)
-        val extraLights = addFillLights(modelViewer)
-        val environment = loadEnvironment(context, modelViewer)
-        return LightingHandles(extraLights = extraLights, environment = environment)
+        addFillLights(modelViewer)
+        loadEnvironment(context, modelViewer)
     }
 
     private fun configureView(modelViewer: ModelViewer) {
@@ -58,7 +57,7 @@ object FilamentSceneLighting {
         lightManager.setDirection(key, -0.35f, -0.85f, -0.38f)
     }
 
-    private fun addFillLights(modelViewer: ModelViewer): IntArray {
+    private fun addFillLights(modelViewer: ModelViewer) {
         val engine = modelViewer.engine
         val scene = modelViewer.scene
         val specs = listOf(
@@ -70,8 +69,7 @@ object FilamentSceneLighting {
             LightSpec(direction = floatArrayOf(0.1f, 0.55f, 0.45f), intensity = 16_000f, cct = 4_500f),
         )
 
-        val entities = IntArray(specs.size)
-        specs.forEachIndexed { index, spec ->
+        specs.forEach { spec ->
             val entity = EntityManager.get().create()
             val (r, g, b) = Colors.cct(spec.cct)
             LightManager.Builder(LightManager.Type.DIRECTIONAL)
@@ -81,13 +79,11 @@ object FilamentSceneLighting {
                 .castShadows(false)
                 .build(engine, entity)
             scene.addEntity(entity)
-            entities[index] = entity
         }
-        return entities
     }
 
-    private fun loadEnvironment(context: Context, modelViewer: ModelViewer): EnvironmentHandles? {
-        return runCatching {
+    private fun loadEnvironment(context: Context, modelViewer: ModelViewer) {
+        runCatching {
             val engine = modelViewer.engine
             val scene = modelViewer.scene
 
@@ -101,9 +97,7 @@ object FilamentSceneLighting {
 
             scene.indirectLight = indirectLight
             scene.skybox = skybox
-
-            EnvironmentHandles(indirectLight = indirectLight, skybox = skybox)
-        }.getOrNull()
+        }
     }
 
     private fun readAsset(context: Context, path: String): ByteBuffer {
@@ -112,19 +106,9 @@ object FilamentSceneLighting {
         }
     }
 
-    private data class LightSpec(
+    private class LightSpec(
         val direction: FloatArray,
         val intensity: Float,
         val cct: Float,
-    )
-
-    data class EnvironmentHandles(
-        val indirectLight: com.google.android.filament.IndirectLight,
-        val skybox: com.google.android.filament.Skybox,
-    )
-
-    data class LightingHandles(
-        val extraLights: IntArray,
-        val environment: EnvironmentHandles?,
     )
 }
