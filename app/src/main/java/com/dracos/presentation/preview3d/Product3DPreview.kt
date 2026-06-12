@@ -80,6 +80,18 @@ fun Product3DPreview(
         return
     }
 
+    val modelPath = when (modelSource) {
+        is ResolvedModelSource.Asset -> modelSource.path
+        is ResolvedModelSource.Local -> modelSource.path
+    }
+    val cameraProductType = if (
+        productType == ProductType.CUP || TextureMapper.usesMugLayout(modelPath)
+    ) {
+        ProductType.CUP
+    } else {
+        productType
+    }
+
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -87,7 +99,7 @@ fun Product3DPreview(
             val manipulator = PreviewCamera.createManipulator(
                 width = surfaceView.width,
                 height = surfaceView.height,
-                productType = productType,
+                productType = cameraProductType,
             )
             val modelViewer = ModelViewer(surfaceView, manipulator = manipulator)
             FilamentSceneLighting.setup(ctx, modelViewer)
@@ -105,7 +117,7 @@ fun Product3DPreview(
         update = { surfaceView ->
             val holder = surfaceView.getTag(HOLDER_TAG_KEY) as? FilamentPreviewHolder ?: return@AndroidView
             runCatching {
-                holder.load(modelSource, textureFilePath, modelKey)
+                holder.load(modelSource, textureFilePath, modelKey, productType)
                 if (resetSignal > holder.lastResetSignal) {
                     holder.lastResetSignal = resetSignal
                     holder.resetView()
@@ -145,18 +157,23 @@ private class FilamentPreviewHolder(
         modelSource: ResolvedModelSource,
         textureFilePath: String?,
         modelKey: String,
+        productType: ProductType,
     ) {
         val textureKey = textureFilePath ?: ""
         val loadKey = "$modelKey|$textureKey"
         if (loadKey == loadedKey) return
         loadedKey = loadKey
 
+        val modelPath = when (modelSource) {
+            is ResolvedModelSource.Asset -> modelSource.path
+            is ResolvedModelSource.Local -> modelSource.path
+        }
         when (modelSource) {
             is ResolvedModelSource.Asset -> loadModelFromAsset(modelSource.path)
             is ResolvedModelSource.Local -> loadModelFromFile(modelSource.path)
         }
         textureFilePath?.let { path ->
-            if (File(path).exists()) applyTexture(path)
+            if (File(path).exists()) applyTexture(path, modelPath, productType)
         }
         startRendering()
     }
@@ -183,8 +200,18 @@ private class FilamentPreviewHolder(
         }
     }
 
-    private fun applyTexture(localImagePath: String) {
-        TextureMapper.applyBaseColorTextureFromFile(modelViewer.engine, modelViewer, localImagePath)
+    private fun applyTexture(
+        localImagePath: String,
+        modelPath: String,
+        productType: ProductType,
+    ) {
+        val useMugLayout = productType == ProductType.CUP || TextureMapper.usesMugLayout(modelPath)
+        TextureMapper.applyBaseColorTextureFromFile(
+            modelViewer.engine,
+            modelViewer,
+            localImagePath,
+            useMugLayout = useMugLayout,
+        )
     }
 
     fun startRendering() {

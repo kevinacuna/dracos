@@ -41,6 +41,7 @@ from trimesh.visual.material import PBRMaterial
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "app" / "src" / "main" / "assets" / "models" / "cup.glb"
+GENERIC_OUTPUT = ROOT / "app" / "src" / "main" / "assets" / "models" / "generic.glb"
 DEFAULT_SOURCE = ROOT / "scripts" / "cup_source.glb"
 
 # Specs measured from the current production cup.glb (Blender export).
@@ -64,7 +65,160 @@ HANDLE_Z_LOW = 0.022
 HANDLE_Z_HIGH = 0.088
 HANDLE_BULGE = 0.024
 HANDLE_SEGMENTS = 32
-PRINT_ARC = math.radians(140)
+PRINT_ARC = math.radians(120)
+# Inset within the UV island so the design sits below the rim and above the base.
+PRINT_V_INSET = 0.10
+WHITE_UV = np.array([0.001, 0.001], dtype=np.float32)
+MIN_PRINTABLE_VERTS = 500
+MIN_PRINTABLE_U_SPAN_RATIO = 0.80
+MIN_PRINTABLE_V_SPAN_RATIO = 0.60
+
+
+def _classify_mug_surfaces(
+    vertices: np.ndarray,
+    normals: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, int, list[int], int]:
+    """Classify mug vertices and return printable mask plus geometry metadata."""
+    extents = vertices.max(axis=0) - vertices.min(axis=0)
+    vertical_axis = int(np.argmax(extents))
+    radial_axes = [axis for axis in range(3) if axis != vertical_axis]
+    primary_radial_axis = radial_axes[0]
+
+    radial_positions = vertices[:, radial_axes]
+    radius = np.linalg.norm(radial_positions, axis=1)
+    body_radius = float(np.percentile(radius, 50))
+    pos_peak = float(vertices[:, primary_radial_axis].max())
+    neg_peak = abs(float(vertices[:, primary_radial_axis].min()))
+    handle_on_positive = pos_peak <= neg_peak
+
+    if handle_on_positive:
+        on_handle = vertices[:, primary_radial_axis] > body_radius * 0.35
+        away_from_handle = vertices[:, primary_radial_axis] < -body_radius * 0.15
+    else:
+        on_handle = vertices[:, primary_radial_axis] < -body_radius * 0.35
+        away_from_handle = vertices[:, primary_radial_axis] > body_radius * 0.15
+
+    normal_radial = normals[:, radial_axes]
+    cyl_outward = (np.linalg.norm(normal_radial, axis=1) > 0.5) & (
+        np.abs(normals[:, vertical_axis]) < 0.45
+    )
+    on_outer_wall = cyl_outward & ~on_handle & (radius > body_radius * 0.85)
+
+    front_theta = _detect_front_theta(
+        vertices,
+        radial_axes,
+        primary_radial_axis,
+        handle_on_positive,
+        on_outer_wall,
+        away_from_handle,
+    )
+
+    radial_dirs = radial_positions / np.linalg.norm(radial_positions, axis=1, keepdims=True)
+    front_vec = np.array([math.cos(front_theta), math.sin(front_theta)], dtype=np.float64)
+    angular_dist = np.arccos(np.clip(radial_dirs @ front_vec, -1.0, 1.0))
+    on_printable_outer = on_outer_wall & (angular_dist <= PRINT_ARC / 2.0)
+
+    return (
+        on_printable_outer,
+        on_outer_wall,
+        ~(on_printable_outer | on_outer_wall),
+        front_theta,
+        vertical_axis,
+        radial_axes,
+        primary_radial_axis,
+    )
+
+
+def _detect_front_theta(
+    vertices: np.ndarray,
+    radial_axes: list[int],
+    primary_radial_axis: int,
+    handle_on_positive: bool,
+    on_outer_wall: np.ndarray,
+    away_from_handle: np.ndarray,
+) -> float:
+    """Find the mug face opposite the handle from mesh geometry."""
+    candidates = on_outer_wall & away_from_handle
+    if not np.any(candidates):
+        return math.pi if handle_on_positive else 0.0
+
+    if handle_on_positive:
+        threshold = float(np.percentile(vertices[candidates, primary_radial_axis], 10))
+        front_mask = candidates & (vertices[:, primary_radial_axis] <= threshold)
+    else:
+        threshold = float(np.percentile(vertices[candidates, primary_radial_axis], 90))
+        front_mask = candidates & (vertices[:, primary_radial_axis] >= threshold)
+
+    if not np.any(front_mask):
+        front_mask = candidates
+
+    front_thetas = np.arctan2(
+        vertices[front_mask, radial_axes[1]],
+        vertices[front_mask, radial_axes[0]],
+    )
+    return float(np.median(front_thetas))
+
+
+def _printable_u_from_theta(theta: float, front_theta: float) -> float | None:
+    delta = (theta - front_theta + math.pi) % (2.0 * math.pi) - math.pi
+    if abs(delta) > PRINT_ARC / 2.0:
+        return None
+    return 0.5 + delta / PRINT_ARC
+
+
+def _mug_surface_masks(
+    vertices: np.ndarray,
+    normals: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Classify mug vertices: printable outer wall, other outer wall, everything else."""
+    on_printable_outer, on_outer_wall, other, *_ = _classify_mug_surfaces(vertices, normals)
+    return on_printable_outer, on_outer_wall, other
+
+
+def remap_mug_uvs(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Map printable outer wall to the design island; pin all other surfaces to white."""
+    if mesh.visual.uv is None or len(mesh.visual.uv) != len(mesh.vertices):
+        raise ValueError("Mug mesh is missing per-vertex UVs.")
+
+    vertices = mesh.vertices
+    uvs = mesh.visual.uv.copy()
+    (
+        on_printable_outer,
+        _,
+        _,
+        front_theta,
+        vertical_axis,
+        radial_axes,
+        _,
+    ) = _classify_mug_surfaces(vertices, mesh.vertex_normals)
+
+    z_min = float(vertices[:, vertical_axis].min())
+    z_max = float(vertices[:, vertical_axis].max())
+
+    u_lo, u_hi = PRINT_UV_U_RANGE
+    v_lo, v_hi = PRINT_UV_V_RANGE
+
+    uvs[:] = WHITE_UV
+
+    printable_indices = np.where(on_printable_outer)[0]
+    for index in printable_indices:
+        theta = math.atan2(
+            vertices[index, radial_axes[1]],
+            vertices[index, radial_axes[0]],
+        )
+        u = _printable_u_from_theta(theta, front_theta)
+        if u is None:
+            continue
+        height = vertices[index, vertical_axis]
+        v_norm = (height - z_min) / max(z_max - z_min, 1e-6)
+        v = PRINT_V_INSET + v_norm * (1.0 - 2.0 * PRINT_V_INSET)
+        uvs[index] = [
+            float(u_lo + np.clip(u, 0.0, 1.0) * (u_hi - u_lo)),
+            float(v_lo + v * (v_hi - v_lo)),
+        ]
+
+    mesh.visual = trimesh.visual.TextureVisuals(uv=uvs, material=mesh.visual.material)
+    return mesh
 
 
 def normalize_gltf_material(gltf: GLTF2) -> None:
@@ -84,6 +238,10 @@ def normalize_gltf_material(gltf: GLTF2) -> None:
     pbr.baseColorTexture = None
 
 
+def _printable_uv_mask(uv: np.ndarray) -> np.ndarray:
+    return ~np.all(np.abs(uv - WHITE_UV) < 0.01, axis=1)
+
+
 def validate_mesh(mesh: trimesh.Trimesh) -> list[str]:
     warnings: list[str] = []
     if len(mesh.vertices) < 100:
@@ -99,6 +257,32 @@ def validate_mesh(mesh: trimesh.Trimesh) -> list[str]:
             warnings.append(f"UV U range ({u_min:.2f}..{u_max:.2f}) looks unusual; verify unwrap.")
         if v_max > 1.0 or v_min < 0.0:
             warnings.append(f"UV V range ({v_min:.2f}..{v_max:.2f}) extends outside 0..1.")
+
+        printable = _printable_uv_mask(uv)
+        printable_count = int(printable.sum())
+        if printable_count < MIN_PRINTABLE_VERTS:
+            warnings.append(
+                f"Only {printable_count} printable vertices (expected >= {MIN_PRINTABLE_VERTS}); "
+                "front-face UV remap may be too narrow."
+            )
+        elif printable_count > 0:
+            printable_uv = uv[printable]
+            u_lo, u_hi = PRINT_UV_U_RANGE
+            v_lo, v_hi = PRINT_UV_V_RANGE
+            u_span = float(printable_uv[:, 0].max() - printable_uv[:, 0].min())
+            v_span = float(printable_uv[:, 1].max() - printable_uv[:, 1].min())
+            island_u = u_hi - u_lo
+            island_v = v_hi - v_lo
+            if u_span < island_u * MIN_PRINTABLE_U_SPAN_RATIO:
+                warnings.append(
+                    f"Printable U span ({u_span:.3f}) is less than "
+                    f"{MIN_PRINTABLE_U_SPAN_RATIO:.0%} of island width ({island_u:.3f})."
+                )
+            if v_span < island_v * MIN_PRINTABLE_V_SPAN_RATIO:
+                warnings.append(
+                    f"Printable V span ({v_span:.3f}) is less than "
+                    f"{MIN_PRINTABLE_V_SPAN_RATIO:.0%} of island height ({island_v:.3f})."
+                )
 
     return warnings
 
@@ -117,7 +301,14 @@ def process_blender_glb(source: Path, output: Path) -> trimesh.Trimesh:
     if not isinstance(mesh, trimesh.Trimesh):
         raise TypeError("Expected a single mesh in cup.glb")
 
-    return mesh
+    mesh = remap_mug_uvs(mesh)
+    mesh.export(output, file_type="glb")
+
+    remapped_gltf = GLTF2().load(output.as_posix())
+    normalize_gltf_material(remapped_gltf)
+    remapped_gltf.save(output.as_posix())
+
+    return trimesh.load(output, force="mesh")
 
 
 def build_hollow_body() -> trimesh.Trimesh:
@@ -261,14 +452,25 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _sync_generic_asset(cup_path: Path) -> None:
+    if cup_path.resolve() != GENERIC_OUTPUT.resolve():
+        GENERIC_OUTPUT.write_bytes(cup_path.read_bytes())
+
+
 def main() -> int:
     args = parse_args()
     output: Path = args.output
     output.parent.mkdir(parents=True, exist_ok=True)
 
     if args.procedural:
-        mug = build_procedural_mug()
+        mug = remap_mug_uvs(build_procedural_mug())
         mug.export(output, file_type="glb")
+        remapped_gltf = GLTF2().load(output.as_posix())
+        normalize_gltf_material(remapped_gltf)
+        remapped_gltf.save(output.as_posix())
+        mug = trimesh.load(output, force="mesh")
+        if output.resolve() == OUTPUT.resolve():
+            _sync_generic_asset(output)
         return print_report(mug, output, mode="procedural")
 
     if args.from_default_source:
@@ -279,6 +481,8 @@ def main() -> int:
         source = output
 
     mug = process_blender_glb(source, output)
+    if output.resolve() == OUTPUT.resolve():
+        _sync_generic_asset(output)
     return print_report(mug, output, mode=f"blender ({source.name})")
 
 

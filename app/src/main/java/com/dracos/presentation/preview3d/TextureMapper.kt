@@ -2,6 +2,13 @@
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import com.google.android.filament.Engine
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Texture
@@ -9,21 +16,38 @@ import com.google.android.filament.TextureSampler
 import com.google.android.filament.android.TextureHelper
 import com.google.android.filament.utils.ModelViewer
 import java.io.File
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Maps a 2D design bitmap onto the 3D model's base color channel.
- * Applies to every material instance on the loaded GLB.
+ * Mug models receive a white 1024x1024 atlas with the design centered on the
+ * printable outer-wall UV island (see scripts/generate_cup_glb.py).
  */
 object TextureMapper {
+
+    private const val MUG_TEXTURE_SIZE = 1024
+    private const val MUG_PRINT_U_MIN = 0.55f
+    private const val MUG_PRINT_U_MAX = 0.98f
+    private const val MUG_PRINT_V_MIN = 0.40f
+    private const val MUG_PRINT_V_MAX = 0.84f
+    private const val MUG_DESIGN_MARGIN_HORIZONTAL = 0.05f
+    private const val MUG_DESIGN_MARGIN_VERTICAL = 0.10f
 
     fun applyBaseColorTextureFromFile(
         engine: Engine,
         modelViewer: ModelViewer,
         localImagePath: String,
+        useMugLayout: Boolean = false,
     ): Boolean {
         val bitmap = decodeTextureBitmap(localImagePath) ?: return false
         return try {
-            applyBaseColorTexture(engine, modelViewer, bitmap)
+            val textureBitmap = if (useMugLayout) composeMugTexture(bitmap) else bitmap
+            applyBaseColorTexture(engine, modelViewer, textureBitmap).also {
+                if (textureBitmap !== bitmap) {
+                    textureBitmap.recycle()
+                }
+            }
         } finally {
             bitmap.recycle()
         }
@@ -55,6 +79,61 @@ object TextureMapper {
             }
         }
         return applied
+    }
+
+    fun usesMugLayout(modelPath: String): Boolean {
+        val fileName = modelPath.substringAfterLast('/')
+        return fileName == "cup.glb" || fileName == "generic.glb"
+    }
+
+    internal fun composeMugTexture(design: Bitmap): Bitmap {
+        val atlas = createBitmap(MUG_TEXTURE_SIZE, MUG_TEXTURE_SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(atlas)
+        canvas.drawColor(Color.WHITE)
+
+        val islandLeft = (MUG_PRINT_U_MIN * MUG_TEXTURE_SIZE).roundToInt()
+        val islandTop = (MUG_PRINT_V_MIN * MUG_TEXTURE_SIZE).roundToInt()
+        val islandRight = (MUG_PRINT_U_MAX * MUG_TEXTURE_SIZE).roundToInt()
+        val islandBottom = (MUG_PRINT_V_MAX * MUG_TEXTURE_SIZE).roundToInt()
+        val islandWidth = islandRight - islandLeft
+        val islandHeight = islandBottom - islandTop
+
+        val marginX = (islandWidth * MUG_DESIGN_MARGIN_HORIZONTAL).roundToInt()
+        val marginY = (islandHeight * MUG_DESIGN_MARGIN_VERTICAL).roundToInt()
+        val destRect = RectF(
+            (islandLeft + marginX).toFloat(),
+            (islandTop + marginY).toFloat(),
+            (islandRight - marginX).toFloat(),
+            (islandBottom - marginY).toFloat(),
+        )
+
+        val maxWidth = destRect.width().roundToInt().coerceAtLeast(1)
+        val maxHeight = destRect.height().roundToInt().coerceAtLeast(1)
+        val scale = min(
+            maxWidth.toFloat() / design.width.toFloat(),
+            maxHeight.toFloat() / design.height.toFloat(),
+        )
+        val scaledWidth = (design.width * scale).roundToInt().coerceAtLeast(1)
+        val scaledHeight = (design.height * scale).roundToInt().coerceAtLeast(1)
+        val scaledDesign = design.scale(scaledWidth, scaledHeight)
+
+        val offsetX = -200   // + moves right, - moves left
+        val offsetY = -180  // + moves down, - moves up
+
+        val drawLeft = (destRect.centerX() - scaledWidth / 2f).roundToInt() + offsetX
+        val drawTop = (destRect.centerY() - scaledHeight / 2f).roundToInt() + offsetY
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(
+            scaledDesign,
+            Rect(0, 0, scaledDesign.width, scaledDesign.height),
+            Rect(drawLeft, drawTop, drawLeft + scaledWidth, drawTop + scaledHeight),
+            paint,
+        )
+        if (scaledDesign !== design) {
+            scaledDesign.recycle()
+        }
+        return atlas
     }
 
     private fun decodeTextureBitmap(localImagePath: String): Bitmap? {
