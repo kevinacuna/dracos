@@ -152,7 +152,7 @@ class SyncEngine @Inject constructor(
             val existing = productDao.getByDriveFileId(file.id)
             buildProductEntity(file, tree.pathByDriveId, categoryModelPaths, existing)
         }
-        productDao.upsertAll(products)
+        upsertProductsReplacingStaleIds(products)
 
         val activeFileIds = products.map { it.driveFileId }
         val stale = productDao.getAllDriveIdsWithModifiedTime()
@@ -266,9 +266,7 @@ class SyncEngine @Inject constructor(
             if (change.removed || change.file?.isImage != true) continue
             val file = change.file
             val path = resolvePath(file, rootId)
-            val segments = path.split('/').filter { it.isNotBlank() }
-            val folders = segments.dropLast(1)
-            val productId = ProductIdGenerator.generate(folders, file.name)
+            val productId = ProductIdGenerator.generateFromFullPath(path)
             val existing = productDao.getByDriveFileId(file.id)
             val remoteModified = file.parseModifiedTimeMillis()
 
@@ -293,7 +291,7 @@ class SyncEngine @Inject constructor(
                 modelLocalPath = modelFields.second,
                 syncedAt = System.currentTimeMillis(),
             )
-            productDao.upsertAll(listOf(entity))
+            upsertProductsReplacingStaleIds(listOf(entity))
 
             if (existing == null) {
                 added++
@@ -463,8 +461,6 @@ class SyncEngine @Inject constructor(
         val parentId = file.parents?.firstOrNull().orEmpty()
         val parentPath = pathByDriveId[parentId].orEmpty()
         val fullPath = if (parentPath.isBlank()) file.name else "$parentPath/${file.name}"
-        val segments = fullPath.split('/').filter { it.isNotBlank() }
-        val folders = segments.dropLast(1)
         val remoteModified = file.parseModifiedTimeMillis()
         val localFileExists = existing?.localPath?.let { java.io.File(it).exists() } == true
         val isCached = existing != null &&
@@ -474,7 +470,7 @@ class SyncEngine @Inject constructor(
         val modelFields = resolveModelFields(fullPath, categoryModelPaths)
 
         return ProductEntity(
-            productId = ProductIdGenerator.generate(folders, file.name),
+            productId = ProductIdGenerator.generateFromFullPath(fullPath),
             driveFileId = file.id,
             name = file.name,
             parentFolderDriveId = parentId,
@@ -492,6 +488,20 @@ class SyncEngine @Inject constructor(
             modelLocalPath = modelFields.second,
             syncedAt = System.currentTimeMillis(),
         )
+    }
+
+    /**
+     * Room upserts on [ProductEntity.productId]. When the ID algorithm changes, the same
+     * [ProductEntity.driveFileId] would otherwise leave stale rows with the old primary key.
+     */
+    private suspend fun upsertProductsReplacingStaleIds(products: List<ProductEntity>) {
+        for (product in products) {
+            val existing = productDao.getByDriveFileId(product.driveFileId)
+            if (existing != null && existing.productId != product.productId) {
+                productDao.deleteByDriveFileId(product.driveFileId)
+            }
+        }
+        productDao.upsertAll(products)
     }
 
     private suspend fun resolvePath(file: DriveFile, rootId: String): String {

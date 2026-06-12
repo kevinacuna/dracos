@@ -86,16 +86,16 @@ Implemented in `ProductIdGenerator`:
 
 | Input | Rule | Example |
 |-------|------|---------|
-| Folder segments | First char of each segment, uppercase | `Promotional/Cups/Summer` → `PCS` |
-| File name | First char of each token split by `_`, `-`, space, `.` | `floral_design.png` → `FD` |
+| Folder segments | First `DIR_PREFIX_LENGTH` chars per token in each segment (default 3), uppercase, tokens joined with `-`; each directory is its own `-`-separated part | `Promotional/Cups/Summer` → `PRO`, `CUP`, `SUM` |
+| File name | Base name without extension; split on `_`, `-`, space, `.`; tokens joined with `-`, uppercase | `floral_design.png` → `FLORAL-DESIGN` |
 | Full path | SHA-256 hex, first 8 chars | path hash → `a3f91c2b` |
 
-**Result:** `PCS-FD-A3F91C2B`
+**Result:** `PRO-CUP-SUM-FLORAL-DESIGN-A3F91C2B`
 
 Properties:
 - Deterministic across devices and sync cycles
 - Collision-resistant via path hash suffix
-- Human-readable prefix for support/debug
+- Human-readable prefix from folder structure and file name for support/debug
 
 ## Incremental sync algorithm
 
