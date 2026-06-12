@@ -8,6 +8,9 @@ import kotlinx.serialization.Serializable
  */
 sealed interface CatalogRoute {
     @Serializable
+    data object Landing : CatalogRoute
+
+    @Serializable
     data object Root : CatalogRoute
 
     @Serializable
@@ -23,6 +26,7 @@ sealed interface CatalogRoute {
 }
 
 fun catalogRouteKey(route: CatalogRoute): String = when (route) {
+    CatalogRoute.Landing -> "landing"
     CatalogRoute.Root -> "root"
     is CatalogRoute.Folder -> "folder_${route.driveId}"
     is CatalogRoute.ProductDetail -> "product_${route.productId}"

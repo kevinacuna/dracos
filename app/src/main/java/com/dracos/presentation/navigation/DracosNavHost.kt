@@ -12,6 +12,7 @@ import com.dracos.presentation.catalog.CatalogScreen
 import com.dracos.presentation.catalog.CatalogViewModel
 import com.dracos.presentation.catalog.ProductDetailScreen
 import com.dracos.presentation.catalog.ProductDetailViewModel
+import com.dracos.presentation.landing.LandingScreen
 
 @Composable
 fun DracosNavHost(
@@ -19,8 +20,18 @@ fun DracosNavHost(
 ) {
     NavHost(
         navController = navController,
-        startDestination = CatalogRoute.Root,
+        startDestination = CatalogRoute.Landing,
     ) {
+        composable<CatalogRoute.Landing> {
+            LandingScreen(
+                onContinue = {
+                    navController.navigate(CatalogRoute.Root) {
+                        popUpTo(CatalogRoute.Landing) { inclusive = true }
+                    }
+                },
+            )
+        }
+
         composable<CatalogRoute.Root> {
             val viewModel: CatalogViewModel = hiltViewModel()
             CatalogScreen(

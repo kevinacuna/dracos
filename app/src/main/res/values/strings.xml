@@ -4,4 +4,6 @@
     <string name="sign_in_subtitle">Sign in with Google to sync your printable design catalog from Drive.</string>
     <string name="sign_in_with_google">Sign in with Google</string>
     <string name="offline_mode_banner">Offline mode — showing cached designs. Sign in and tap Sync to download from Google Drive.</string>
+    <string name="landing_tap_to_continue">Toca para continuar</string>
+    <string name="landing_logo_content_description">Dracos logo</string>
 </resources>
