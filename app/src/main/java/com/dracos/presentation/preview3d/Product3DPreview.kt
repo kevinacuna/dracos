@@ -5,7 +5,6 @@ import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,6 +90,7 @@ fun Product3DPreview(
                 productType = productType,
             )
             val modelViewer = ModelViewer(surfaceView, manipulator = manipulator)
+            FilamentSceneLighting.setup(ctx, modelViewer)
             surfaceView.setOnTouchListener { view, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     view.parent?.requestDisallowInterceptTouchEvent(true)
