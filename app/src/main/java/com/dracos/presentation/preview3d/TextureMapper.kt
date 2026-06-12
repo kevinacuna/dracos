@@ -30,10 +30,10 @@ object TextureMapper {
 
     private const val MUG_TEXTURE_SIZE = 1024
     // Must match PRINT_UV_* in scripts/generate_cup_glb.py and cup.glb TEXT COORD_0 island.
-    private const val MUG_PRINT_U_MIN = 0.50f
-    private const val MUG_PRINT_U_MAX = 0.93f
-    private const val MUG_PRINT_V_MIN = 0.20f
-    private const val MUG_PRINT_V_MAX = 0.58f
+    private const val MUG_PRINT_U_MIN = 0.55f
+    private const val MUG_PRINT_U_MAX = 0.90f
+    private const val MUG_PRINT_V_MIN = 0.10f
+    private const val MUG_PRINT_V_MAX = 0.65f
     private const val MUG_DESIGN_MARGIN_HORIZONTAL = 0f
     private const val MUG_DESIGN_MARGIN_VERTICAL = 0f
 

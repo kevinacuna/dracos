@@ -71,6 +71,8 @@ Your Root Folder/
 
 Folder names drive navigation and 3D model selection (`Cups` → cup model).
 
+**Design image dimensions:** Upload printable designs at **348 × 389 px**, or any proportional scale of those dimensions (e.g. 696 × 778 px). Keep the same aspect ratio so previews map correctly onto the 3D models.
+
 ### 6. (Optional) 3D preview models
 
 Add GLB files under `app/src/main/assets/models/`:
