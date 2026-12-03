@@ -12,8 +12,14 @@ import {
   Upload,
 } from 'lucide-react';
 import type { ProductType } from '../types/dracos';
-import { usesMugLayout } from '../lib/productUtils';
-import { createProductTexture } from '../lib/textureMapper';
+import {
+  prepareModelPrintArea,
+  type DetectedPrintZone,
+} from '../lib/modelPrintArea';
+import {
+  createFittedProductTexture,
+  type BaseColorMode,
+} from '../lib/textureMapper';
 
 type CameraPreset = 'threeQuarter' | 'front' | 'side' | 'top';
 
@@ -28,15 +34,15 @@ interface Product3DPreviewProps {
 
 const PRESET_OFFSETS: Record<ProductType, Record<CameraPreset, THREE.Vector3>> = {
   CUP: {
-    threeQuarter: new THREE.Vector3(1.18, 0.48, 0.92),
-    front: new THREE.Vector3(0.0, 0.2, 1.48),
-    side: new THREE.Vector3(1.48, 0.25, 0.0),
+    threeQuarter: new THREE.Vector3(1.12, 0.44, 0.98),
+    front: new THREE.Vector3(0.68, 0.22, 1.32),
+    side: new THREE.Vector3(-1.35, 0.24, 0.62),
     top: new THREE.Vector3(0.0, 1.55, 0.25),
   },
   SHIRT: {
     threeQuarter: new THREE.Vector3(0.75, 0.35, 1.25),
-    front: new THREE.Vector3(0.0, 0.22, 1.48),
-    side: new THREE.Vector3(1.45, 0.22, 0.0),
+    front: new THREE.Vector3(0.0, 0.16, 1.48),
+    side: new THREE.Vector3(1.45, 0.18, 0.0),
     top: new THREE.Vector3(0.0, 1.55, 0.25),
   },
   PENCIL: {
@@ -46,9 +52,9 @@ const PRESET_OFFSETS: Record<ProductType, Record<CameraPreset, THREE.Vector3>> =
     top: new THREE.Vector3(0.0, 1.55, 0.25),
   },
   GENERIC: {
-    threeQuarter: new THREE.Vector3(0.95, 0.42, 1.12),
-    front: new THREE.Vector3(0.0, 0.22, 1.48),
-    side: new THREE.Vector3(1.48, 0.22, 0.0),
+    threeQuarter: new THREE.Vector3(1.12, 0.44, 0.98),
+    front: new THREE.Vector3(0.68, 0.22, 1.32),
+    side: new THREE.Vector3(-1.35, 0.24, 0.62),
     top: new THREE.Vector3(0.0, 1.55, 0.25),
   },
 };
@@ -108,11 +114,16 @@ export function Product3DPreview({
 
   const [activePreset, setActivePreset] = useState<CameraPreset>('threeQuarter');
   const [autoRotate, setAutoRotate] = useState(false);
+  const [baseMode, setBaseMode] = useState<BaseColorMode>('auto');
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [show2DOverlay, setShow2DOverlay] = useState(false);
   const [loadingModel, setLoadingModel] = useState(true);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [detectedZone, setDetectedZone] = useState<DetectedPrintZone | null>(null);
+  const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(
+    null,
+  );
 
   const sceneApiRef = useRef<{
     setPreset: (preset: CameraPreset) => void;
@@ -121,7 +132,7 @@ export function Product3DPreview({
       nextModelUrl: string,
       nextTextureUrl: string | null,
       nextProductType: ProductType,
-      nextModelName: string,
+      nextBaseMode: BaseColorMode,
     ) => void;
   } | null>(null);
 
@@ -349,8 +360,10 @@ export function Product3DPreview({
 
     const gltfLoader = new GLTFLoader();
     let currentGroup: THREE.Group | null = null;
+    let currentPrintZone: DetectedPrintZone | null = null;
     let currentAppliedTexture: THREE.Texture | null = null;
     let loadedModelUrl = '';
+    let activeProductType: ProductType = productType;
     let loadSeq = 0;
 
     function disposeCurrentModel() {
@@ -358,6 +371,7 @@ export function Product3DPreview({
         currentAppliedTexture.dispose();
         currentAppliedTexture = null;
       }
+      currentPrintZone = null;
       if (!currentGroup) return;
       scene.remove(currentGroup);
       currentGroup.traverse((obj) => {
@@ -380,11 +394,53 @@ export function Product3DPreview({
       currentGroup = null;
     }
 
+    function applyBaseColorAndTextureToGroup(
+      group: THREE.Group,
+      tex: THREE.Texture | null,
+      baseColorHex: string,
+    ) {
+      group.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (!mesh.isMesh) return;
+
+        const baseMat = mesh.userData.dracosBaseMaterial as
+          | THREE.MeshStandardMaterial
+          | undefined;
+        const printMat = mesh.userData.dracosPrintMaterial as
+          | THREE.MeshStandardMaterial
+          | undefined;
+
+        if (baseMat) {
+          baseMat.color.set(baseColorHex);
+          baseMat.map = null;
+          baseMat.needsUpdate = true;
+        }
+        if (printMat) {
+          printMat.map = tex;
+          printMat.color.set(tex ? '#ffffff' : baseColorHex);
+          printMat.needsUpdate = true;
+        }
+        if (!baseMat && !printMat) {
+          const mats = Array.isArray(mesh.material)
+            ? mesh.material
+            : [mesh.material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            const std = mat as THREE.MeshStandardMaterial;
+            std.map = tex;
+            std.color.set(tex ? '#ffffff' : baseColorHex);
+            std.envMapIntensity = 0.85;
+            std.needsUpdate = true;
+          }
+        }
+      });
+    }
+
     async function applyDesignTexture(
       group: THREE.Group,
+      zone: DetectedPrintZone,
       texUrl: string | null,
-      type: ProductType,
-      name: string,
+      nextBaseMode: BaseColorMode,
       seq: number,
     ) {
       if (currentAppliedTexture) {
@@ -393,38 +449,34 @@ export function Product3DPreview({
       }
 
       if (!texUrl) {
+        setImageDims(null);
+        applyBaseColorAndTextureToGroup(
+          group,
+          null,
+          nextBaseMode === 'black' ? '#14171c' : '#ffffff',
+        );
         requestRender();
         return;
       }
 
       try {
-        const mugLayout = usesMugLayout(name, type);
-        const tex = await createProductTexture(
+        const prepared = await createFittedProductTexture(
           texUrl,
-          mugLayout,
+          zone,
+          nextBaseMode,
           renderer.capabilities.getMaxAnisotropy(),
         );
         if (disposed || seq !== loadSeq) {
-          tex.dispose();
+          prepared.texture.dispose();
           return;
         }
-        currentAppliedTexture = tex;
-
-        group.traverse((child) => {
-          const mesh = child as THREE.Mesh;
-          if (!mesh.isMesh) return;
-          const mats = Array.isArray(mesh.material)
-            ? mesh.material
-            : [mesh.material];
-          for (const mat of mats) {
-            if (!mat) continue;
-            const std = mat as THREE.MeshStandardMaterial;
-            std.map = tex;
-            std.color = new THREE.Color(0xffffff);
-            std.envMapIntensity = 0.9;
-            std.needsUpdate = true;
-          }
-        });
+        currentAppliedTexture = prepared.texture;
+        setImageDims({ w: prepared.imageWidth, h: prepared.imageHeight });
+        applyBaseColorAndTextureToGroup(
+          group,
+          prepared.texture,
+          prepared.baseColorHex,
+        );
         requestRender();
       } catch (err) {
         if (!disposed && seq === loadSeq) {
@@ -441,18 +493,19 @@ export function Product3DPreview({
       nextModelUrl: string,
       nextTextureUrl: string | null,
       nextProductType: ProductType,
-      nextModelName: string,
+      nextBaseMode: BaseColorMode,
     ) {
       const seq = ++loadSeq;
+      activeProductType = nextProductType;
       setRenderError(null);
 
-      // Reuse already-loaded GLB when only the design texture changed
-      if (currentGroup && loadedModelUrl === nextModelUrl) {
+      // Reuse already-loaded GLB when only the design texture or base mode changed (mesh never resizes)
+      if (currentGroup && currentPrintZone && loadedModelUrl === nextModelUrl) {
         await applyDesignTexture(
           currentGroup,
+          currentPrintZone,
           nextTextureUrl,
-          nextProductType,
-          nextModelName,
+          nextBaseMode,
           seq,
         );
         return;
@@ -470,6 +523,11 @@ export function Product3DPreview({
         disposeCurrentModel();
 
         const root = gltf.scene;
+        const zone = prepareModelPrintArea(root, nextProductType, nextModelUrl);
+        currentPrintZone = zone;
+        setDetectedZone(zone);
+
+        // Uniform normalization only — never stretch or resize mesh proportions
         const box = new THREE.Box3().setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
@@ -504,9 +562,9 @@ export function Product3DPreview({
 
         await applyDesignTexture(
           root,
+          zone,
           nextTextureUrl,
-          nextProductType,
-          nextModelName,
+          nextBaseMode,
           seq,
         );
         if (!disposed && seq === loadSeq) {
@@ -530,7 +588,7 @@ export function Product3DPreview({
 
     sceneApiRef.current = {
       setPreset: (preset) => {
-        cameraTargetGoal = PRESET_OFFSETS[productType][preset].clone();
+        cameraTargetGoal = PRESET_OFFSETS[activeProductType][preset].clone();
         requestRender();
       },
       setAutoRotate: (enabled) => {
@@ -554,7 +612,7 @@ export function Product3DPreview({
     });
     resizeObserver.observe(container);
 
-    loadModelAndTexture(modelUrl, textureUrl, productType, modelName);
+    loadModelAndTexture(modelUrl, textureUrl, productType, baseMode);
 
     return () => {
       disposed = true;
@@ -585,9 +643,9 @@ export function Product3DPreview({
       modelUrl,
       textureUrl,
       productType,
-      modelName,
+      baseMode,
     );
-  }, [modelUrl, textureUrl, productType, modelName]);
+  }, [modelUrl, textureUrl, productType, baseMode]);
 
   const handlePresetClick = (preset: CameraPreset) => {
     setActivePreset(preset);
@@ -625,9 +683,21 @@ export function Product3DPreview({
       {/* Top-Left Minimal Viewport Label */}
       <div className="pointer-events-none absolute top-4 left-4 z-10 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 shadow-sm">
         <div className="text-xs font-medium text-slate-900">{modelName}</div>
-        <div className="text-[11px] text-slate-500">
-          Drag to rotate · Scroll to zoom
-        </div>
+        {detectedZone ? (
+          <div className="text-[11px] text-slate-500 tabular-nums">
+            {detectedZone.displayWidthCm} × {detectedZone.displayHeightCm} cm
+            {detectedZone.kind === 'mug' && detectedZone.printableArcDegrees
+              ? ` · ${detectedZone.printableArcDegrees}° wrap (handle excluded)`
+              : detectedZone.kind === 'shirt'
+                ? ' chest print area'
+                : ' print area'}
+            {imageDims ? ` · Art ${imageDims.w}×${imageDims.h}px` : ''}
+          </div>
+        ) : (
+          <div className="text-[11px] text-slate-500">
+            Drag to rotate · Scroll to zoom
+          </div>
+        )}
       </div>
 
       {/* 2D Artwork Inset Toggle */}
@@ -750,6 +820,30 @@ export function Product3DPreview({
               <RotateCw className="h-3.5 w-3.5" />
               <span>Spin</span>
             </button>
+
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              {(
+                [
+                  ['auto', 'Auto'],
+                  ['white', 'White'],
+                  ['black', 'Black'],
+                ] as const
+              ).map(([modeKey, label]) => (
+                <button
+                  key={modeKey}
+                  type="button"
+                  onClick={() => setBaseMode(modeKey)}
+                  title="Base material color"
+                  className={`whitespace-nowrap shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    baseMode === modeKey
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
 
             {textureUrl && (
               <button
