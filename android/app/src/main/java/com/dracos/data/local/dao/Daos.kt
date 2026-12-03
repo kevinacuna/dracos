@@ -40,6 +40,15 @@ interface ProductDao {
     @Query("SELECT * FROM products WHERE parentFolderDriveId = :folderId ORDER BY name")
     fun observeByFolder(folderId: String): Flow<List<ProductEntity>>
 
+    @Query("SELECT * FROM products ORDER BY name")
+    fun observeAll(): Flow<List<ProductEntity>>
+
+    @Query("SELECT * FROM products WHERE isFavorite = 1 ORDER BY name")
+    fun observeFavorites(): Flow<List<ProductEntity>>
+
+    @Query("UPDATE products SET isFavorite = :isFavorite WHERE productId = :id")
+    suspend fun setFavorite(id: String, isFavorite: Boolean)
+
     @Query("SELECT * FROM products WHERE productId = :id LIMIT 1")
     suspend fun getById(id: String): ProductEntity?
 
@@ -101,7 +110,7 @@ interface SyncStateDao {
 
 @Dao
 interface SyncQueueDao {
-    @Query("SELECT * FROM sync_queue ORDER BY queueId LIMIT :limit")
+    @Query("SELECT * FROM sync_queue ORDER BY COALESCE(lastAttempt, 0) ASC, queueId ASC LIMIT :limit")
     suspend fun peek(limit: Int = 50): List<SyncQueueEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

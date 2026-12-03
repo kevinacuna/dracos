@@ -1,13 +1,18 @@
 package com.dracos.presentation.preview3d
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,48 +21,132 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dracos.domain.model.ProductType
 import com.dracos.domain.model.ResolvedModelSource
+import com.google.android.filament.Texture
 import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 
 private const val HOLDER_TAG_KEY = 0x44524353 // "DRCS"
 
+private data class PreparedPreviewAssets(
+    val modelKey: String,
+    val modelBuffer: ByteBuffer,
+    val textureKey: String,
+    val textureBitmap: Bitmap?,
+)
+
 /**
- * Filament-based 3D preview that loads a GLB from assets or a synced local file
- * and applies the downloaded design image as a baseColor texture on the first material.
+ * Filament-based 3D preview that loads a GLB and prepares textures on [Dispatchers.IO],
+ * manages GPU texture lifecycle, pauses rendering on lifecycle pause, and supports camera presets.
  */
 @Composable
 fun Product3DPreview(
     modelSource: ResolvedModelSource,
     textureFilePath: String?,
+    customTextureUri: Uri? = null,
     productType: ProductType = ProductType.GENERIC,
+    cameraPreset: CameraPreset = CameraPreset.THREE_QUARTER,
+    presetTrigger: Int = 0,
     resetSignal: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val modelKey = when (modelSource) {
         is ResolvedModelSource.Asset -> "asset:${modelSource.path}"
         is ResolvedModelSource.Local -> "local:${modelSource.path}"
     }
+    val modelPath = when (modelSource) {
+        is ResolvedModelSource.Asset -> modelSource.path
+        is ResolvedModelSource.Local -> modelSource.path
+    }
+    val textureKey = when {
+        customTextureUri != null -> "uri:$customTextureUri"
+        !textureFilePath.isNullOrBlank() -> "file:$textureFilePath"
+        else -> "none"
+    }
 
-    val assetExists = remember(modelKey) {
-        when (modelSource) {
-            is ResolvedModelSource.Asset -> {
-                runCatching { context.assets.open(modelSource.path).close(); true }.getOrDefault(false)
+    var assetExists by remember(modelKey) { mutableStateOf<Boolean?>(null) }
+    var preparedAssets by remember(modelKey) { mutableStateOf<PreparedPreviewAssets?>(null) }
+    var loadError by remember(modelKey, textureKey) { mutableStateOf<String?>(null) }
+    var activeHolder by remember { mutableStateOf<FilamentPreviewHolder?>(null) }
+
+    val useMugLayout = productType == ProductType.CUP || TextureMapper.usesMugLayout(modelPath)
+    val cameraProductType = if (useMugLayout) ProductType.CUP else productType
+
+    LaunchedEffect(modelKey, textureKey, useMugLayout) {
+        loadError = null
+        val exists = withContext(Dispatchers.IO) {
+            when (modelSource) {
+                is ResolvedModelSource.Asset ->
+                    runCatching { context.assets.open(modelSource.path).close(); true }.getOrDefault(false)
+                is ResolvedModelSource.Local -> File(modelSource.path).exists()
             }
-            is ResolvedModelSource.Local -> File(modelSource.path).exists()
+        }
+        assetExists = exists
+        if (!exists) return@LaunchedEffect
+
+        val previousBuffer = preparedAssets?.takeIf { it.modelKey == modelKey }?.modelBuffer
+        val loadedBuffer = previousBuffer ?: withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = when (modelSource) {
+                    is ResolvedModelSource.Asset -> context.assets.open(modelSource.path).use { it.readBytes() }
+                    is ResolvedModelSource.Local -> File(modelSource.path).inputStream().use { it.readBytes() }
+                }
+                ByteBuffer.wrap(bytes)
+            }
+        }.getOrElse { error ->
+            loadError = error.message ?: "Failed to read 3D model"
+            return@LaunchedEffect
+        }
+
+        val bitmap = when {
+            customTextureUri != null -> TextureMapper.prepareBaseColorBitmapFromUri(
+                context = context,
+                uri = customTextureUri,
+                useMugLayout = useMugLayout,
+            )
+            !textureFilePath.isNullOrBlank() && withContext(Dispatchers.IO) { File(textureFilePath).exists() } ->
+                TextureMapper.prepareBaseColorBitmapFromFile(
+                    localImagePath = textureFilePath,
+                    useMugLayout = useMugLayout,
+                )
+            else -> null
+        }
+
+        preparedAssets = PreparedPreviewAssets(
+            modelKey = modelKey,
+            modelBuffer = loadedBuffer,
+            textureKey = textureKey,
+            textureBitmap = bitmap,
+        )
+    }
+
+    DisposableEffect(lifecycleOwner, activeHolder) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> activeHolder?.startRendering()
+                Lifecycle.Event.ON_PAUSE -> activeHolder?.stopRendering()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    if (!assetExists) {
+    if (assetExists == false) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            val label = when (modelSource) {
-                is ResolvedModelSource.Asset -> modelSource.path.substringAfterLast('/')
-                is ResolvedModelSource.Local -> modelSource.path.substringAfterLast('/')
-            }
+            val label = modelPath.substringAfterLast('/')
             Text(
                 text = "3D model not available.\nAdd $label to assets/models/ or sync model.glb from Drive.",
                 style = MaterialTheme.typography.bodySmall,
@@ -66,8 +155,6 @@ fun Product3DPreview(
         }
         return
     }
-
-    var loadError by remember(modelKey) { mutableStateOf<String?>(null) }
 
     if (loadError != null) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -80,16 +167,12 @@ fun Product3DPreview(
         return
     }
 
-    val modelPath = when (modelSource) {
-        is ResolvedModelSource.Asset -> modelSource.path
-        is ResolvedModelSource.Local -> modelSource.path
-    }
-    val cameraProductType = if (
-        productType == ProductType.CUP || TextureMapper.usesMugLayout(modelPath)
-    ) {
-        ProductType.CUP
-    } else {
-        productType
+    val readyAssets = preparedAssets
+    if (readyAssets == null || readyAssets.modelKey != modelKey) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
     }
 
     AndroidView(
@@ -110,38 +193,52 @@ fun Product3DPreview(
                 modelViewer.onTouchEvent(event)
                 true
             }
-            val holder = FilamentPreviewHolder(ctx, modelViewer, manipulator)
+            val holder = FilamentPreviewHolder(modelViewer, manipulator)
             surfaceView.setTag(HOLDER_TAG_KEY, holder)
+            activeHolder = holder
             surfaceView
         },
         update = { surfaceView ->
             val holder = surfaceView.getTag(HOLDER_TAG_KEY) as? FilamentPreviewHolder ?: return@AndroidView
+            activeHolder = holder
             runCatching {
-                holder.load(modelSource, textureFilePath, modelKey, productType)
+                holder.updateAssets(
+                    assets = readyAssets,
+                    productType = cameraProductType,
+                    cameraPreset = cameraPreset,
+                )
+                if (presetTrigger > holder.lastPresetTrigger) {
+                    holder.lastPresetTrigger = presetTrigger
+                    holder.applyPreset(cameraPreset, cameraProductType)
+                }
                 if (resetSignal > holder.lastResetSignal) {
                     holder.lastResetSignal = resetSignal
-                    holder.resetView()
+                    holder.resetView(cameraProductType)
                 }
             }.onFailure { error ->
-                loadError = error.message ?: "Failed to load 3D model"
+                loadError = error.message ?: "Failed to render 3D model"
                 holder.stopRendering()
             }
         },
         onRelease = { surfaceView ->
             val holder = surfaceView.getTag(HOLDER_TAG_KEY) as? FilamentPreviewHolder
-            holder?.stopRendering()
+            holder?.release()
+            if (activeHolder === holder) activeHolder = null
             surfaceView.setTag(HOLDER_TAG_KEY, null)
         },
     )
 }
 
 private class FilamentPreviewHolder(
-    private val context: Context,
     private val modelViewer: ModelViewer,
     private val manipulator: Manipulator,
 ) {
     var lastResetSignal = 0
-    private var loadedKey: String? = null
+    var lastPresetTrigger = 0
+    private var loadedModelKey: String? = null
+    private var loadedTextureKey: String? = null
+    private var baseTransform: FloatArray? = null
+    private var activeTexture: Texture? = null
     private var rendering = false
     private var choreographer: Choreographer? = null
 
@@ -153,65 +250,59 @@ private class FilamentPreviewHolder(
         }
     }
 
-    fun load(
-        modelSource: ResolvedModelSource,
-        textureFilePath: String?,
-        modelKey: String,
+    fun updateAssets(
+        assets: PreparedPreviewAssets,
         productType: ProductType,
+        cameraPreset: CameraPreset,
     ) {
-        val textureKey = textureFilePath ?: ""
-        val loadKey = "$modelKey|$textureKey"
-        if (loadKey == loadedKey) return
-        loadedKey = loadKey
+        val modelChanged = assets.modelKey != loadedModelKey
+        if (modelChanged) {
+            loadedModelKey = assets.modelKey
+            loadedTextureKey = null
+            assets.modelBuffer.rewind()
+            modelViewer.loadModelGlb(assets.modelBuffer)
+            modelViewer.transformToUnitCube()
+            captureBaseTransform()
+            PreviewCamera.applyPreset(modelViewer, manipulator, baseTransform, cameraPreset, productType)
+        }
 
-        val modelPath = when (modelSource) {
-            is ResolvedModelSource.Asset -> modelSource.path
-            is ResolvedModelSource.Local -> modelSource.path
-        }
-        when (modelSource) {
-            is ResolvedModelSource.Asset -> loadModelFromAsset(modelSource.path)
-            is ResolvedModelSource.Local -> loadModelFromFile(modelSource.path)
-        }
-        textureFilePath?.let { path ->
-            if (File(path).exists()) applyTexture(path, modelPath, productType)
+        if (modelChanged || assets.textureKey != loadedTextureKey) {
+            loadedTextureKey = assets.textureKey
+            assets.textureBitmap?.let { bitmap ->
+                activeTexture = TextureMapper.applyPreparedTexture(
+                    engine = modelViewer.engine,
+                    modelViewer = modelViewer,
+                    bitmap = bitmap,
+                    previousTexture = activeTexture,
+                )
+            }
         }
         startRendering()
     }
 
-    fun resetView() {
-        modelViewer.clearRootTransform()
-        modelViewer.transformToUnitCube()
-        PreviewCamera.resetToHome(manipulator)
+    fun applyPreset(preset: CameraPreset, productType: ProductType) {
+        PreviewCamera.applyPreset(modelViewer, manipulator, baseTransform, preset, productType)
     }
 
-    private fun loadModelFromAsset(assetPath: String) {
-        context.assets.open(assetPath).use { stream ->
-            val buffer = ByteBuffer.wrap(stream.readBytes())
-            modelViewer.loadModelGlb(buffer)
-            modelViewer.transformToUnitCube()
-        }
-    }
-
-    private fun loadModelFromFile(filePath: String) {
-        File(filePath).inputStream().use { stream ->
-            val buffer = ByteBuffer.wrap(stream.readBytes())
-            modelViewer.loadModelGlb(buffer)
-            modelViewer.transformToUnitCube()
-        }
-    }
-
-    private fun applyTexture(
-        localImagePath: String,
-        modelPath: String,
-        productType: ProductType,
-    ) {
-        val useMugLayout = productType == ProductType.CUP || TextureMapper.usesMugLayout(modelPath)
-        TextureMapper.applyBaseColorTextureFromFile(
-            modelViewer.engine,
-            modelViewer,
-            localImagePath,
-            useMugLayout = useMugLayout,
+    fun resetView(productType: ProductType) {
+        PreviewCamera.applyPreset(
+            modelViewer = modelViewer,
+            manipulator = manipulator,
+            baseTransform = baseTransform,
+            preset = CameraPreset.THREE_QUARTER,
+            productType = productType,
         )
+    }
+
+    private fun captureBaseTransform() {
+        val root = modelViewer.asset?.root ?: return
+        val tm = modelViewer.engine.transformManager
+        val instance = tm.getInstance(root)
+        if (instance != 0) {
+            val matrix = FloatArray(16)
+            tm.getTransform(instance, matrix)
+            baseTransform = matrix
+        }
     }
 
     fun startRendering() {
@@ -225,5 +316,13 @@ private class FilamentPreviewHolder(
         rendering = false
         choreographer?.removeFrameCallback(frameCallback)
         choreographer = null
+    }
+
+    fun release() {
+        stopRendering()
+        activeTexture?.let { texture ->
+            runCatching { modelViewer.engine.destroyTexture(texture) }
+        }
+        activeTexture = null
     }
 }

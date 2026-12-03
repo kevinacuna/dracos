@@ -1,5 +1,6 @@
 package com.dracos.presentation.preview3d
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -7,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.net.Uri
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.core.graphics.withClip
@@ -17,6 +19,8 @@ import com.google.android.filament.Texture
 import com.google.android.filament.TextureSampler
 import com.google.android.filament.android.TextureHelper
 import com.google.android.filament.utils.ModelViewer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -44,32 +48,47 @@ object TextureMapper {
     /** Flip horizontally so text reads correctly on the wrapped mug exterior. */
     private const val MUG_MIRROR_HORIZONTAL = true
 
-    fun applyBaseColorTextureFromFile(
-        engine: Engine,
-        modelViewer: ModelViewer,
+    suspend fun prepareBaseColorBitmapFromFile(
         localImagePath: String,
         useMugLayout: Boolean = false,
-    ): Boolean {
-        val bitmap = decodeTextureBitmap(localImagePath) ?: return false
-        return try {
-            val textureBitmap = if (useMugLayout) composeMugTexture(bitmap) else bitmap
-            applyBaseColorTexture(engine, modelViewer, textureBitmap).also {
-                if (textureBitmap !== bitmap) {
-                    textureBitmap.recycle()
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val decoded = decodeTextureBitmap(localImagePath) ?: return@withContext null
+        composeIfNeeded(decoded, useMugLayout)
+    }
+
+    suspend fun prepareBaseColorBitmapFromUri(
+        context: Context,
+        uri: Uri,
+        useMugLayout: Boolean = false,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val decoded = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val options = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
+                BitmapFactory.decodeStream(stream, null, options)
             }
+        }.getOrNull() ?: return@withContext null
+        composeIfNeeded(decoded, useMugLayout)
+    }
+
+    private fun composeIfNeeded(decoded: Bitmap, useMugLayout: Boolean): Bitmap {
+        if (!useMugLayout) return decoded
+        return try {
+            composeMugTexture(decoded)
         } finally {
-            bitmap.recycle()
+            decoded.recycle()
         }
     }
 
-    fun applyBaseColorTexture(
+    fun applyPreparedTexture(
         engine: Engine,
         modelViewer: ModelViewer,
         bitmap: Bitmap,
-    ): Boolean {
-        val instances = modelViewer.asset?.instance?.materialInstances ?: return false
-        if (instances.isEmpty()) return false
+        previousTexture: Texture? = null,
+    ): Texture? {
+        val instances = modelViewer.asset?.instance?.materialInstances ?: return previousTexture
+        if (instances.isEmpty()) return previousTexture
 
         val softwareBitmap = toSoftwareBitmap(bitmap)
         val texture = createTextureFromBitmap(engine, softwareBitmap)
@@ -88,7 +107,15 @@ object TextureMapper {
                 applied = true
             }
         }
-        return applied
+        return if (applied) {
+            if (previousTexture != null && previousTexture !== texture) {
+                runCatching { engine.destroyTexture(previousTexture) }
+            }
+            texture
+        } else {
+            runCatching { engine.destroyTexture(texture) }
+            previousTexture
+        }
     }
 
     fun usesMugLayout(modelPath: String): Boolean {

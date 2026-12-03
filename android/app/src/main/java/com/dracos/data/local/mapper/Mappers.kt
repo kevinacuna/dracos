@@ -33,6 +33,7 @@ fun ProductEntity.toDomain(): ProductItem = ProductItem(
     productType = ProductType.valueOf(productType),
     modelAsset = modelAsset,
     modelLocalPath = modelLocalPath,
+    isFavorite = isFavorite,
 )
 
 fun ProductItem.toEntity(syncedAt: Long = System.currentTimeMillis()): ProductEntity = ProductEntity(
@@ -49,6 +50,7 @@ fun ProductItem.toEntity(syncedAt: Long = System.currentTimeMillis()): ProductEn
     productType = productType.name,
     modelAsset = modelAsset,
     modelLocalPath = modelLocalPath,
+    isFavorite = isFavorite,
     syncedAt = syncedAt,
 )
 

@@ -33,6 +33,7 @@ data class ProductItem(
     val productType: ProductType,
     val modelAsset: String = ProductType.GENERIC.modelAsset,
     val modelLocalPath: String? = null,
+    val isFavorite: Boolean = false,
 ) {
     fun resolvedModelSource(): ResolvedModelSource {
         val local = modelLocalPath?.takeIf { java.io.File(it).exists() }
