@@ -1,0 +1,8 @@
+{
+  "name": "Dracos",
+  "description": "Print design catalog and interactive 3D product previewer synced with Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
