@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="designs"
+        path="designs/" />
+    <external-files-path
+        name="thumbnails"
+        path="thumbnails/" />
+</paths>

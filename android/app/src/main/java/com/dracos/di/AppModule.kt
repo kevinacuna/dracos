@@ -3,13 +3,16 @@ package com.dracos.di
 import android.content.Context
 import androidx.room.Room
 import androidx.work.WorkManager
+import com.dracos.BuildConfig
 import com.dracos.data.auth.AuthRepositoryImpl
 import com.dracos.data.local.DracosDatabase
 import com.dracos.data.remote.drive.GoogleDriveApi
 import com.dracos.data.repository.CatalogRepositoryImpl
+import com.dracos.data.repository.DriveConfigRepositoryImpl
 import com.dracos.data.repository.SyncRepositoryImpl
 import com.dracos.domain.repository.AuthRepository
 import com.dracos.domain.repository.CatalogRepository
+import com.dracos.domain.repository.DriveConfigRepository
 import com.dracos.domain.repository.SyncRepository
 import dagger.Binds
 import dagger.Module
@@ -32,7 +35,7 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): DracosDatabase =
         Room.databaseBuilder(context, DracosDatabase::class.java, "dracos.db")
-            .fallbackToDestructiveMigration()
+            .addMigrations(DracosDatabase.MIGRATION_1_2, DracosDatabase.MIGRATION_2_3)
             .build()
 
     @Provides
@@ -54,7 +57,11 @@ object AppModule {
         .readTimeout(60, TimeUnit.SECONDS)
         .addInterceptor(
             HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.BASIC
+                level = if (BuildConfig.DEBUG) {
+                    HttpLoggingInterceptor.Level.BASIC
+                } else {
+                    HttpLoggingInterceptor.Level.NONE
+                }
             },
         )
         .build()
@@ -90,4 +97,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindAuthRepository(impl: AuthRepositoryImpl): AuthRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindDriveConfigRepository(impl: DriveConfigRepositoryImpl): DriveConfigRepository
 }

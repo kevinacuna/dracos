@@ -47,6 +47,7 @@ data class ProductEntity(
     val productType: String,
     val modelAsset: String = "models/generic.glb",
     val modelLocalPath: String? = null,
+    val isFavorite: Boolean = false,
     val syncedAt: Long,
 )
 

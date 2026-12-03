@@ -64,7 +64,7 @@ class SyncWorker @AssistedInject constructor(
             )
             .setBackoffCriteria(
                 BackoffPolicy.EXPONENTIAL,
-                min(30L * (1 shl 0), 3600L),
+                30L,
                 TimeUnit.SECONDS,
             )
             .build()

@@ -1,6 +1,5 @@
 package com.dracos.data.sync
 
-import com.dracos.BuildConfig
 import com.dracos.data.local.DesignFileStorage
 import com.dracos.data.local.ModelFileStorage
 import com.dracos.data.local.dao.CatalogNodeDao
@@ -15,14 +14,16 @@ import com.dracos.data.remote.drive.DriveApiErrors
 import com.dracos.data.remote.drive.DriveFile
 import com.dracos.data.remote.drive.GoogleDriveRemoteDataSource
 import com.dracos.data.remote.drive.parseModifiedTimeMillis
+import com.dracos.di.IoDispatcher
 import com.dracos.domain.model.DownloadState
 import com.dracos.domain.model.ProductType
 import com.dracos.domain.model.SyncError
 import com.dracos.domain.model.SyncResult
 import com.dracos.domain.repository.AuthRepository
-import com.dracos.domain.util.DriveFolderId
+import com.dracos.domain.repository.DriveConfigRepository
 import com.dracos.domain.util.ProductIdGenerator
 import com.dracos.domain.util.ProductModelResolver
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -47,6 +48,7 @@ import javax.inject.Singleton
 class SyncEngine @Inject constructor(
     private val driveRemote: GoogleDriveRemoteDataSource,
     private val authRepository: AuthRepository,
+    private val driveConfigRepository: DriveConfigRepository,
     private val catalogNodeDao: CatalogNodeDao,
     private val productDao: ProductDao,
     private val syncStateDao: SyncStateDao,
@@ -54,8 +56,9 @@ class SyncEngine @Inject constructor(
     private val fileStorage: DesignFileStorage,
     private val modelFileStorage: ModelFileStorage,
     private val productModelResolver: ProductModelResolver,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    suspend fun syncIncremental(forceFullSync: Boolean = false): Result<SyncResult> = withContext(Dispatchers.IO) {
+    suspend fun syncIncremental(forceFullSync: Boolean = false): Result<SyncResult> = withContext(ioDispatcher) {
         val tokenResult = authRepository.getAccessToken()
         if (tokenResult.isFailure) {
             return@withContext Result.failure(
@@ -63,7 +66,7 @@ class SyncEngine @Inject constructor(
             )
         }
         val accessToken = tokenResult.getOrThrow()
-        val rootId = DriveFolderId.normalize(BuildConfig.DRIVE_ROOT_FOLDER_ID)
+        val rootId = driveConfigRepository.getRootFolderId()
         val syncState = syncStateDao.get() ?: SyncStateEntity(
             lastFullSyncTime = null,
             lastIncrementalSyncTime = null,
@@ -158,7 +161,9 @@ class SyncEngine @Inject constructor(
         val stale = productDao.getAllDriveIdsWithModifiedTime()
             .filter { it.driveFileId !in activeFileIds }
         stale.forEach { row ->
-            productDao.getByDriveFileId(row.driveFileId)?.localPath?.let { fileStorage.deleteDesign(it) }
+            productDao.getByDriveFileId(row.driveFileId)?.let { product ->
+                fileStorage.deleteDesign(product.localPath, product.thumbnailPath)
+            }
         }
         productDao.deleteNotIn(activeFileIds.ifEmpty { listOf("__none__") })
         catalogNodeDao.deleteNotIn(nodesWithModels.map { it.driveId }.ifEmpty { listOf("__none__") })
@@ -216,7 +221,7 @@ class SyncEngine @Inject constructor(
                 val fileId = change.fileId ?: continue
                 val existing = productDao.getByDriveFileId(fileId)
                 if (existing != null) {
-                    fileStorage.deleteDesign(existing.localPath)
+                    fileStorage.deleteDesign(existing.localPath, existing.thumbnailPath)
                     productDao.deleteByDriveFileId(fileId)
                     deleted++
                     continue
@@ -289,6 +294,7 @@ class SyncEngine @Inject constructor(
                 productType = ProductType.fromPath(path).name,
                 modelAsset = modelFields.first,
                 modelLocalPath = modelFields.second,
+                isFavorite = existing?.isFavorite ?: false,
                 syncedAt = System.currentTimeMillis(),
             )
             upsertProductsReplacingStaleIds(listOf(entity))
@@ -321,10 +327,14 @@ class SyncEngine @Inject constructor(
 
     suspend fun processAllDownloads(accessToken: String, batchSize: Int = 20): List<SyncError> {
         val allErrors = mutableListOf<SyncError>()
-        while (syncQueueDao.peek(1).isNotEmpty()) {
+        val attemptedInPass = mutableSetOf<String>()
+        while (true) {
+            val pendingBatch = syncQueueDao.peek(batchSize)
+            val unattempted = pendingBatch.filter { it.driveFileId !in attemptedInPass }
+            if (unattempted.isEmpty()) break
+            attemptedInPass.addAll(unattempted.map { it.driveFileId })
             val batchErrors = processDownloadQueue(accessToken, batchSize)
             allErrors.addAll(batchErrors)
-            if (batchErrors.isEmpty()) break
         }
         return allErrors
     }
@@ -348,6 +358,7 @@ class SyncEngine @Inject constructor(
 
             val downloadResult = driveRemote.downloadFile(accessToken, product.driveFileId)
             if (downloadResult.isSuccess) {
+                val bytes = downloadResult.getOrThrow()
                 val file = fileStorage.saveDesign(
                     com.dracos.domain.model.ProductItem(
                         id = product.productId,
@@ -363,9 +374,13 @@ class SyncEngine @Inject constructor(
                         productType = ProductType.valueOf(product.productType),
                         modelAsset = product.modelAsset,
                         modelLocalPath = product.modelLocalPath,
+                        isFavorite = product.isFavorite,
                     ),
-                    downloadResult.getOrThrow(),
+                    bytes,
                 )
+                fileStorage.generateAndSaveThumbnail(product.productId, bytes)?.let { thumbFile ->
+                    productDao.updateThumbnail(product.productId, thumbFile.absolutePath)
+                }
                 productDao.updateDownloadState(product.productId, DownloadState.CACHED.name, file.absolutePath)
                 syncQueueDao.dequeue(item.queueId)
             } else {
@@ -486,6 +501,7 @@ class SyncEngine @Inject constructor(
             productType = ProductType.fromPath(fullPath).name,
             modelAsset = modelFields.first,
             modelLocalPath = modelFields.second,
+            isFavorite = existing?.isFavorite ?: false,
             syncedAt = System.currentTimeMillis(),
         )
     }
@@ -519,7 +535,7 @@ class SyncEngine @Inject constructor(
         val productsToDelete = productDao.getAllWithFullPathPrefix(pathPrefix)
 
         productsToDelete.forEach { product ->
-            fileStorage.deleteDesign(product.localPath)
+            fileStorage.deleteDesign(product.localPath, product.thumbnailPath)
             productDao.deleteByDriveFileId(product.driveFileId)
         }
         val remainingNodeIds = catalogNodeDao.getAllDriveIds().filter { it !in folderIds }
