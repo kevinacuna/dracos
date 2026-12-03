@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Check,
   ChevronRight,
@@ -23,9 +22,10 @@ import {
   clearCachedToken,
   getAccessToken,
   googleSignIn,
-  initAuth,
   logout,
-} from './lib/firebaseAuth';
+  MissingGoogleClientIdError,
+  type GoogleUser,
+} from './lib/googleAuth';
 import { buildSampleCatalog } from './lib/sampleCatalog';
 import type {
   CatalogNode,
@@ -39,7 +39,7 @@ const STORAGE_DRIVE_FOLDER_KEY = 'dracos.driveRootFolderId';
 type ModelOverride = 'auto' | 'cup' | 'shirt' | 'generic';
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<GoogleUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -84,21 +84,6 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
-
-  // Initialize Firebase auth listener
-  useEffect(() => {
-    const unsub = initAuth(
-      (authedUser, token) => {
-        setUser(authedUser);
-        setAccessToken(token);
-      },
-      (maybeUser) => {
-        setUser(maybeUser);
-        setAccessToken(null);
-      },
-    );
-    return () => unsub();
   }, []);
 
   // Revoke object URLs on unmount
@@ -180,6 +165,9 @@ export default function App() {
         setFolderModalOpen(true);
       }
     } catch (err) {
+      if (err instanceof MissingGoogleClientIdError) {
+        setFolderModalOpen(true);
+      }
       setSyncStatus({
         kind: 'error',
         message:
