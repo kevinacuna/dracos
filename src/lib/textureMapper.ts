@@ -1,10 +1,18 @@
 import * as THREE from 'three';
-import type { DetectedPrintZone } from './modelPrintArea';
+import type {
+  DesignPlacement,
+  DetectedPrintZone,
+  PrintSurfaceInfo,
+} from './modelPrintArea';
 
 export type BaseColorMode = 'auto' | 'white' | 'black';
 
-export interface PreparedProductTexture {
-  texture: THREE.Texture;
+export interface ActiveDesignSurface {
+  image: HTMLImageElement;
+  canvas: HTMLCanvasElement;
+  texture: THREE.CanvasTexture;
+  zoneKind: DetectedPrintZone['kind'];
+  surface: PrintSurfaceInfo;
   baseColorHex: string;
   imageWidth: number;
   imageHeight: number;
@@ -69,7 +77,6 @@ export function detectImageEdgeColor(design: HTMLImageElement): string | null {
     }
   }
 
-  // Transparent border -> clean white garment/ceramic base
   if (opaqueCount < samples.length * 0.65) {
     return null;
   }
@@ -78,7 +85,6 @@ export function detectImageEdgeColor(design: HTMLImageElement): string | null {
   const gMean = gSum / opaqueCount;
   const bMean = bSum / opaqueCount;
 
-  // Check if border color is uniform enough to extend cleanly across the product body
   let maxDeviation = 0;
   for (const [r, g, b, a] of samples) {
     if (a < 210) continue;
@@ -106,15 +112,92 @@ export function resolveBaseColorHex(
   return detectImageEdgeColor(design) ?? WHITE_HEX;
 }
 
-export function composeZonePrintCanvas(
-  design: HTMLImageElement,
-  zone: DetectedPrintZone,
-  baseColorHex: string,
-): HTMLCanvasElement {
-  const aspect = Math.max(0.35, Math.min(3.5, zone.aspectRatio));
+function getSafePadding(
+  zoneKind: DetectedPrintZone['kind'],
+  canvasW: number,
+  canvasH: number,
+): { padX: number; padY: number } {
+  return {
+    padX:
+      zoneKind === 'shirt'
+        ? Math.round(canvasW * 0.03)
+        : Math.round(canvasW * 0.015),
+    padY:
+      zoneKind === 'shirt'
+        ? Math.round(canvasH * 0.03)
+        : Math.round(canvasH * 0.02),
+  };
+}
+
+export function redrawDesignSurface(
+  active: ActiveDesignSurface,
+  placement: DesignPlacement,
+): DesignPlacement {
+  const { canvas, image, zoneKind, baseColorHex, texture } = active;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return placement;
+
+  const canvasW = canvas.width;
+  const canvasH = canvas.height;
+  ctx.fillStyle = baseColorHex;
+  ctx.fillRect(0, 0, canvasW, canvasH);
+
+  const { padX, padY } = getSafePadding(zoneKind, canvasW, canvasH);
+  const maxAvailW = Math.max(1, canvasW - padX * 2);
+  const maxAvailH = Math.max(1, canvasH - padY * 2);
+
+  const boxScale = THREE.MathUtils.clamp(placement.boxScale, 0.2, 1.0);
+  const boxW = maxAvailW * boxScale;
+  const boxH = maxAvailH * boxScale;
+
+  const srcW = Math.max(1, image.naturalWidth || image.width);
+  const srcH = Math.max(1, image.naturalHeight || image.height);
+  const fitScale = Math.min(boxW / srcW, boxH / srcH);
+  const drawW = Math.max(1, Math.round(srcW * fitScale));
+  const drawH = Math.max(1, Math.round(srcH * fitScale));
+
+  const halfNormW = drawW / (2 * canvasW);
+  const halfNormH = drawH / (2 * canvasH);
+  const minU = padX / canvasW + halfNormW;
+  const maxU = 1 - padX / canvasW - halfNormW;
+  const minV = padY / canvasH + halfNormH;
+  const maxV = 1 - padY / canvasH - halfNormH;
+
+  const clampedU =
+    minU <= maxU ? THREE.MathUtils.clamp(placement.centerU, minU, maxU) : 0.5;
+  const clampedV =
+    minV <= maxV ? THREE.MathUtils.clamp(placement.centerV, minV, maxV) : 0.5;
+
+  const drawX = Math.round(clampedU * canvasW - drawW / 2);
+  const drawY = Math.round((1 - clampedV) * canvasH - drawH / 2);
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, drawX, drawY, drawW, drawH);
+
+  texture.needsUpdate = true;
+
+  return {
+    centerU: clampedU,
+    centerV: clampedV,
+    boxScale,
+  };
+}
+
+export async function createActiveDesignSurface(
+  imageUrl: string,
+  zoneKind: DetectedPrintZone['kind'],
+  surface: PrintSurfaceInfo,
+  baseMode: BaseColorMode,
+  placement: DesignPlacement,
+  maxAnisotropy: number,
+): Promise<{ surfaceData: ActiveDesignSurface; clampedPlacement: DesignPlacement }> {
+  const img = await loadHtmlImage(imageUrl);
+  const baseColorHex = resolveBaseColorHex(img, baseMode);
+
+  const aspect = Math.max(0.35, Math.min(3.5, surface.aspectRatio));
   let canvasW = 2048;
   let canvasH = 2048;
-
   if (aspect >= 1) {
     canvasW = 2048;
     canvasH = Math.max(512, Math.round(2048 / aspect));
@@ -126,61 +209,25 @@ export function composeZonePrintCanvas(
   const canvas = document.createElement('canvas');
   canvas.width = canvasW;
   canvas.height = canvasH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  ctx.fillStyle = baseColorHex;
-  ctx.fillRect(0, 0, canvasW, canvasH);
-
-  // Leave a small safe border so edge-clamped UVs on border triangles stay seamless
-  const padX = zone.kind === 'shirt' ? Math.round(canvasW * 0.035) : Math.round(canvasW * 0.015);
-  const padY = zone.kind === 'shirt' ? Math.round(canvasH * 0.035) : Math.round(canvasH * 0.02);
-
-  const availW = Math.max(1, canvasW - padX * 2);
-  const availH = Math.max(1, canvasH - padY * 2);
-
-  const srcW = Math.max(1, design.naturalWidth || design.width);
-  const srcH = Math.max(1, design.naturalHeight || design.height);
-
-  // Resize image proportionally (contain) inside the fixed detected 3D outer print zone
-  const scale = Math.min(availW / srcW, availH / srcH);
-  const drawW = Math.max(1, Math.round(srcW * scale));
-  const drawH = Math.max(1, Math.round(srcH * scale));
-  const drawX = Math.round((canvasW - drawW) / 2);
-  const drawY =
-    zone.kind === 'shirt'
-      ? Math.round(padY + (availH - drawH) * 0.18) // Slightly higher on upper chest
-      : Math.round((canvasH - drawH) / 2);
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(design, drawX, drawY, drawW, drawH);
-
-  return canvas;
-}
-
-export async function createFittedProductTexture(
-  imageUrl: string,
-  zone: DetectedPrintZone,
-  baseMode: BaseColorMode,
-  maxAnisotropy: number,
-): Promise<PreparedProductTexture> {
-  const img = await loadHtmlImage(imageUrl);
-  const baseColorHex = resolveBaseColorHex(img, baseMode);
-  const canvas = composeZonePrintCanvas(img, zone, baseColorHex);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.flipY = zone.usesStandardUvFlipY;
+  texture.flipY = surface.usesStandardUvFlipY;
   texture.anisotropy = Math.max(1, Math.min(maxAnisotropy, 16));
   texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.needsUpdate = true;
 
-  return {
+  const surfaceData: ActiveDesignSurface = {
+    image: img,
+    canvas,
     texture,
+    zoneKind,
+    surface,
     baseColorHex,
     imageWidth: img.naturalWidth || img.width,
     imageHeight: img.naturalHeight || img.height,
   };
+
+  const clampedPlacement = redrawDesignSurface(surfaceData, placement);
+  return { surfaceData, clampedPlacement };
 }

@@ -7,17 +7,26 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
+  Move,
   RotateCcw,
   RotateCw,
   Upload,
 } from 'lucide-react';
 import type { ProductType } from '../types/dracos';
 import {
+  GENERIC_DEFAULT_PLACEMENT,
+  MUG_DEFAULT_PLACEMENT,
   prepareModelPrintArea,
+  SHIRT_PRESET_PLACEMENTS,
+  type DesignPlacement,
   type DetectedPrintZone,
+  type PrintSurfaceInfo,
+  type ShirtPlacementPreset,
 } from '../lib/modelPrintArea';
 import {
-  createFittedProductTexture,
+  createActiveDesignSurface,
+  redrawDesignSurface,
+  type ActiveDesignSurface,
   type BaseColorMode,
 } from '../lib/textureMapper';
 
@@ -58,6 +67,15 @@ const PRESET_OFFSETS: Record<ProductType, Record<CameraPreset, THREE.Vector3>> =
     top: new THREE.Vector3(0.0, 1.55, 0.25),
   },
 };
+
+const SHIRT_BACK_CAMERA = new THREE.Vector3(0.0, 0.16, -1.48);
+
+const SHIRT_PRESET_LABELS: Array<[ShirtPlacementPreset, string]> = [
+  ['middle', 'Middle'],
+  ['leftChest', 'Left Chest'],
+  ['rightChest', 'Right Chest'],
+  ['back', 'Back'],
+];
 
 function detectSoftwareGl(): boolean {
   try {
@@ -101,6 +119,29 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function defaultPlacementForZone(
+  zone: DetectedPrintZone,
+  shirtPreset: ShirtPlacementPreset,
+): DesignPlacement {
+  if (zone.kind === 'shirt') {
+    return { ...SHIRT_PRESET_PLACEMENTS[shirtPreset] };
+  }
+  if (zone.kind === 'mug') {
+    return { ...MUG_DEFAULT_PLACEMENT };
+  }
+  return { ...GENERIC_DEFAULT_PLACEMENT };
+}
+
+function getActiveSurfaceForZone(
+  zone: DetectedPrintZone,
+  shirtPreset: ShirtPlacementPreset,
+): PrintSurfaceInfo {
+  if (zone.kind === 'shirt' && shirtPreset === 'back' && zone.backSurface) {
+    return zone.backSurface;
+  }
+  return zone.frontSurface;
+}
+
 export function Product3DPreview({
   modelUrl,
   modelName,
@@ -115,19 +156,33 @@ export function Product3DPreview({
   const [activePreset, setActivePreset] = useState<CameraPreset>('threeQuarter');
   const [autoRotate, setAutoRotate] = useState(false);
   const [baseMode, setBaseMode] = useState<BaseColorMode>('auto');
+  const [moveMode, setMoveMode] = useState(false);
+  const [hoverPrintable, setHoverPrintable] = useState(false);
+  const [shirtPreset, setShirtPreset] = useState<ShirtPlacementPreset>('middle');
+  const [artScale, setArtScale] = useState<number>(0.96);
+
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [show2DOverlay, setShow2DOverlay] = useState(false);
   const [loadingModel, setLoadingModel] = useState(true);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
-  const [detectedZone, setDetectedZone] = useState<DetectedPrintZone | null>(null);
+  const [detectedZone, setDetectedZone] = useState<DetectedPrintZone | null>(
+    null,
+  );
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(
     null,
   );
 
+  const moveModeRef = useRef(moveMode);
+  moveModeRef.current = moveMode;
+
   const sceneApiRef = useRef<{
     setPreset: (preset: CameraPreset) => void;
     setAutoRotate: (enabled: boolean) => void;
+    setMoveMode: (enabled: boolean) => void;
+    applyShirtPreset: (preset: ShirtPlacementPreset) => void;
+    setArtScale: (nextScale: number) => void;
+    resetPlacement: () => void;
     loadModelAndTexture: (
       nextModelUrl: string,
       nextTextureUrl: string | null,
@@ -211,7 +266,6 @@ export function Product3DPreview({
     scene.environment = envTexture;
     pmremGenerator.dispose();
 
-    // 3-point warm/cool studio lighting
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 0.72);
     hemiLight.position.set(0, 5, 0);
     scene.add(hemiLight);
@@ -235,7 +289,6 @@ export function Product3DPreview({
     rimLight.position.set(-2.5, 2.0, -3.0);
     scene.add(rimLight);
 
-    // Contact shadow plane grounded beneath model
     const shadowTex = createContactShadowTexture();
     const shadowPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(1.75, 1.75),
@@ -264,6 +317,8 @@ export function Product3DPreview({
 
     let cameraTargetGoal: THREE.Vector3 | null = null;
     const _targetCenter = new THREE.Vector3(0, 0, 0);
+    const _curDir = new THREE.Vector3();
+    const _goalDir = new THREE.Vector3();
 
     controls.addEventListener('start', () => {
       cameraTargetGoal = null;
@@ -296,26 +351,21 @@ export function Product3DPreview({
       let needsAnotherFrame = false;
 
       if (cameraTargetGoal) {
-        camera.position.x = THREE.MathUtils.damp(
-          camera.position.x,
-          cameraTargetGoal.x,
-          7,
-          dt,
-        );
-        camera.position.y = THREE.MathUtils.damp(
-          camera.position.y,
-          cameraTargetGoal.y,
-          7,
-          dt,
-        );
-        camera.position.z = THREE.MathUtils.damp(
-          camera.position.z,
-          cameraTargetGoal.z,
-          7,
-          dt,
-        );
+        const targetRadius = cameraTargetGoal.length();
+        const curRadius = camera.position.length();
+        const nextRadius = THREE.MathUtils.damp(curRadius, targetRadius, 7, dt);
+
+        _curDir.copy(camera.position).normalize();
+        _goalDir.copy(cameraTargetGoal).normalize();
+        if (_curDir.dot(_goalDir) < -0.995) {
+          _curDir.x += 0.08;
+          _curDir.normalize();
+        }
+        _curDir.lerp(_goalDir, 1 - Math.exp(-7 * dt)).normalize();
+        camera.position.copy(_curDir.multiplyScalar(nextRadius));
+
         controls.target.lerp(_targetCenter, Math.min(1, dt * 8));
-        if (camera.position.distanceTo(cameraTargetGoal) < 0.004) {
+        if (camera.position.distanceTo(cameraTargetGoal) < 0.006) {
           camera.position.copy(cameraTargetGoal);
           cameraTargetGoal = null;
         } else {
@@ -361,16 +411,24 @@ export function Product3DPreview({
     const gltfLoader = new GLTFLoader();
     let currentGroup: THREE.Group | null = null;
     let currentPrintZone: DetectedPrintZone | null = null;
-    let currentAppliedTexture: THREE.Texture | null = null;
+    let activeSurfaceData: ActiveDesignSurface | null = null;
     let loadedModelUrl = '';
+    let lastTextureUrl: string | null = null;
+    let lastBaseMode: BaseColorMode = baseMode;
     let activeProductType: ProductType = productType;
+    let activeShirtPreset: ShirtPlacementPreset = 'middle';
+    let currentPlacement: DesignPlacement = { ...MUG_DEFAULT_PLACEMENT };
     let loadSeq = 0;
 
-    function disposeCurrentModel() {
-      if (currentAppliedTexture) {
-        currentAppliedTexture.dispose();
-        currentAppliedTexture = null;
+    function disposeActiveTexture() {
+      if (activeSurfaceData) {
+        activeSurfaceData.texture.dispose();
+        activeSurfaceData = null;
       }
+    }
+
+    function disposeCurrentModel() {
+      disposeActiveTexture();
       currentPrintZone = null;
       if (!currentGroup) return;
       scene.remove(currentGroup);
@@ -396,6 +454,7 @@ export function Product3DPreview({
 
     function applyBaseColorAndTextureToGroup(
       group: THREE.Group,
+      targetMesh: THREE.Mesh | null,
       tex: THREE.Texture | null,
       baseColorHex: string,
     ) {
@@ -416,8 +475,9 @@ export function Product3DPreview({
           baseMat.needsUpdate = true;
         }
         if (printMat) {
-          printMat.map = tex;
-          printMat.color.set(tex ? '#ffffff' : baseColorHex);
+          const isTarget = !targetMesh || mesh === targetMesh;
+          printMat.map = isTarget ? tex : null;
+          printMat.color.set(isTarget && tex ? '#ffffff' : baseColorHex);
           printMat.needsUpdate = true;
         }
         if (!baseMat && !printMat) {
@@ -441,17 +501,21 @@ export function Product3DPreview({
       zone: DetectedPrintZone,
       texUrl: string | null,
       nextBaseMode: BaseColorMode,
+      nextShirtPreset: ShirtPlacementPreset,
+      placementToUse: DesignPlacement,
       seq: number,
     ) {
-      if (currentAppliedTexture) {
-        currentAppliedTexture.dispose();
-        currentAppliedTexture = null;
-      }
+      disposeActiveTexture();
+      lastTextureUrl = texUrl;
+      lastBaseMode = nextBaseMode;
+
+      const targetSurface = getActiveSurfaceForZone(zone, nextShirtPreset);
 
       if (!texUrl) {
         setImageDims(null);
         applyBaseColorAndTextureToGroup(
           group,
+          targetSurface.mesh,
           null,
           nextBaseMode === 'black' ? '#14171c' : '#ffffff',
         );
@@ -460,22 +524,31 @@ export function Product3DPreview({
       }
 
       try {
-        const prepared = await createFittedProductTexture(
-          texUrl,
-          zone,
-          nextBaseMode,
-          renderer.capabilities.getMaxAnisotropy(),
-        );
+        const { surfaceData, clampedPlacement } =
+          await createActiveDesignSurface(
+            texUrl,
+            zone.kind,
+            targetSurface,
+            nextBaseMode,
+            placementToUse,
+            renderer.capabilities.getMaxAnisotropy(),
+          );
         if (disposed || seq !== loadSeq) {
-          prepared.texture.dispose();
+          surfaceData.texture.dispose();
           return;
         }
-        currentAppliedTexture = prepared.texture;
-        setImageDims({ w: prepared.imageWidth, h: prepared.imageHeight });
+        activeSurfaceData = surfaceData;
+        currentPlacement = clampedPlacement;
+        setArtScale(clampedPlacement.boxScale);
+        setImageDims({
+          w: surfaceData.imageWidth,
+          h: surfaceData.imageHeight,
+        });
         applyBaseColorAndTextureToGroup(
           group,
-          prepared.texture,
-          prepared.baseColorHex,
+          targetSurface.mesh,
+          surfaceData.texture,
+          surfaceData.baseColorHex,
         );
         requestRender();
       } catch (err) {
@@ -506,6 +579,8 @@ export function Product3DPreview({
           currentPrintZone,
           nextTextureUrl,
           nextBaseMode,
+          activeShirtPreset,
+          currentPlacement,
           seq,
         );
         return;
@@ -526,6 +601,13 @@ export function Product3DPreview({
         const zone = prepareModelPrintArea(root, nextProductType, nextModelUrl);
         currentPrintZone = zone;
         setDetectedZone(zone);
+
+        if (zone.kind === 'shirt') {
+          activeShirtPreset = 'middle';
+          setShirtPreset('middle');
+        }
+        currentPlacement = defaultPlacementForZone(zone, activeShirtPreset);
+        setArtScale(currentPlacement.boxScale);
 
         // Uniform normalization only — never stretch or resize mesh proportions
         const box = new THREE.Box3().setFromObject(root);
@@ -565,6 +647,8 @@ export function Product3DPreview({
           zone,
           nextTextureUrl,
           nextBaseMode,
+          activeShirtPreset,
+          currentPlacement,
           seq,
         );
         if (!disposed && seq === loadSeq) {
@@ -586,6 +670,107 @@ export function Product3DPreview({
       }
     }
 
+    // Raycasted outer-surface drag for Move Art mode (never escapes to handle/sleeves/inner wall)
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let dragState: { pointerId: number; lastUv: THREE.Vector2 } | null = null;
+    let lastHoverCheck = 0;
+
+    function hitActivePrintableOuterSurface(
+      clientX: number,
+      clientY: number,
+    ): THREE.Intersection | null {
+      if (!currentGroup || !activeSurfaceData) return null;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObject(currentGroup, true);
+      if (hits.length === 0) return null;
+
+      // Check closest visible hit so handle/sleeves/inner faces block dragging through them
+      const firstHit = hits[0];
+      const targetMesh = activeSurfaceData.surface.mesh;
+      if (firstHit.object !== targetMesh || !firstHit.uv) {
+        return null;
+      }
+      if (Array.isArray(targetMesh.material)) {
+        if (firstHit.face?.materialIndex !== 1) {
+          return null;
+        }
+      }
+      return firstHit;
+    }
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!moveModeRef.current || e.button !== 0) return;
+      const hit = hitActivePrintableOuterSurface(e.clientX, e.clientY);
+      if (!hit || !hit.uv) return;
+      dragState = {
+        pointerId: e.pointerId,
+        lastUv: hit.uv.clone(),
+      };
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure
+      }
+      e.preventDefault();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!moveModeRef.current) {
+        if (dragState) dragState = null;
+        return;
+      }
+
+      if (dragState && e.pointerId === dragState.pointerId && activeSurfaceData) {
+        const hit = hitActivePrintableOuterSurface(e.clientX, e.clientY);
+        if (!hit || !hit.uv) return;
+
+        const du = hit.uv.x - dragState.lastUv.x;
+        const dv = hit.uv.y - dragState.lastUv.y;
+        dragState.lastUv.copy(hit.uv);
+
+        // Guard against large UV discontinuities across edges
+        if (Math.abs(du) > 0.45 || Math.abs(dv) > 0.45) {
+          return;
+        }
+
+        const vSign = activeSurfaceData.surface.usesStandardUvFlipY ? 1 : -1;
+        currentPlacement = redrawDesignSurface(activeSurfaceData, {
+          ...currentPlacement,
+          centerU: currentPlacement.centerU + du,
+          centerV: currentPlacement.centerV + dv * vSign,
+        });
+        requestRender();
+        return;
+      }
+
+      const now = performance.now();
+      if (now - lastHoverCheck < 35) return;
+      lastHoverCheck = now;
+      const hoverHit = hitActivePrintableOuterSurface(e.clientX, e.clientY);
+      setHoverPrintable(Boolean(hoverHit));
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      dragState = null;
+      try {
+        renderer.domElement.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore release failure
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointercancel', onPointerUp);
+
     sceneApiRef.current = {
       setPreset: (preset) => {
         cameraTargetGoal = PRESET_OFFSETS[activeProductType][preset].clone();
@@ -595,6 +780,73 @@ export function Product3DPreview({
         autoRotateEnabled = !isSoftwareGl && enabled;
         controls.autoRotate = autoRotateEnabled;
         requestRender();
+      },
+      setMoveMode: (enabled) => {
+        controls.enableRotate = !enabled;
+        if (!enabled) {
+          dragState = null;
+          setHoverPrintable(false);
+        }
+        requestRender();
+      },
+      applyShirtPreset: (preset) => {
+        if (!currentGroup || !currentPrintZone || currentPrintZone.kind !== 'shirt') {
+          return;
+        }
+        const prevPreset = activeShirtPreset;
+        activeShirtPreset = preset;
+        setShirtPreset(preset);
+
+        const nextPlacement = { ...SHIRT_PRESET_PLACEMENTS[preset] };
+        currentPlacement = nextPlacement;
+        setArtScale(nextPlacement.boxScale);
+
+        const switchingSide =
+          (prevPreset === 'back') !== (preset === 'back');
+
+        if (preset === 'back' && currentPrintZone.backSurface) {
+          if (camera.position.z > -0.25) {
+            cameraTargetGoal = SHIRT_BACK_CAMERA.clone();
+          }
+        } else if (camera.position.z < 0.25) {
+          cameraTargetGoal = PRESET_OFFSETS.SHIRT.front.clone();
+        }
+
+        if (switchingSide) {
+          const seq = ++loadSeq;
+          void applyDesignTexture(
+            currentGroup,
+            currentPrintZone,
+            lastTextureUrl,
+            lastBaseMode,
+            preset,
+            nextPlacement,
+            seq,
+          );
+        } else if (activeSurfaceData) {
+          currentPlacement = redrawDesignSurface(activeSurfaceData, nextPlacement);
+          requestRender();
+        }
+      },
+      setArtScale: (nextScale) => {
+        currentPlacement = {
+          ...currentPlacement,
+          boxScale: THREE.MathUtils.clamp(nextScale, 0.2, 1.0),
+        };
+        if (activeSurfaceData) {
+          currentPlacement = redrawDesignSurface(activeSurfaceData, currentPlacement);
+          requestRender();
+        }
+      },
+      resetPlacement: () => {
+        if (!currentPrintZone) return;
+        const reset = defaultPlacementForZone(currentPrintZone, activeShirtPreset);
+        currentPlacement = reset;
+        setArtScale(reset.boxScale);
+        if (activeSurfaceData) {
+          currentPlacement = redrawDesignSurface(activeSurfaceData, reset);
+          requestRender();
+        }
       },
       loadModelAndTexture,
     };
@@ -619,6 +871,10 @@ export function Product3DPreview({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointercancel', onPointerUp);
       renderer.domElement.removeEventListener(
         'webglcontextlost',
         handleContextLost,
@@ -663,6 +919,21 @@ export function Product3DPreview({
     sceneApiRef.current?.setAutoRotate(next);
   };
 
+  const handleToggleMoveMode = () => {
+    const next = !moveMode;
+    setMoveMode(next);
+    sceneApiRef.current?.setMoveMode(next);
+  };
+
+  const handleShirtPresetClick = (preset: ShirtPlacementPreset) => {
+    sceneApiRef.current?.applyShirtPreset(preset);
+  };
+
+  const handleScaleChange = (value: number) => {
+    setArtScale(value);
+    sceneApiRef.current?.setArtScale(value);
+  };
+
   const handleLocalFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !onUploadCustomTexture) return;
@@ -671,33 +942,42 @@ export function Product3DPreview({
     e.target.value = '';
   };
 
+  const activeZoneLabel =
+    detectedZone?.kind === 'shirt' && shirtPreset === 'back' && detectedZone.backSurface
+      ? `${detectedZone.backSurface.displayWidthCm} × ${detectedZone.backSurface.displayHeightCm} cm back print area`
+      : detectedZone?.kind === 'shirt'
+        ? `${detectedZone.displayWidthCm} × ${detectedZone.displayHeightCm} cm front print area`
+        : detectedZone?.kind === 'mug'
+          ? `${detectedZone.displayWidthCm} × ${detectedZone.displayHeightCm} cm · ${detectedZone.printableArcDegrees}° wrap (handle excluded)`
+          : detectedZone
+            ? `${detectedZone.displayWidthCm} × ${detectedZone.displayHeightCm} cm print area`
+            : null;
+
   return (
     <div className="relative h-full w-full min-h-[440px] overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
       {/* Dedicated WebGL Mount */}
       <div
         ref={mountRef}
-        className="h-full w-full cursor-grab active:cursor-grabbing"
+        className={`h-full w-full ${
+          moveMode
+            ? hoverPrintable
+              ? 'cursor-move'
+              : 'cursor-default'
+            : 'cursor-grab active:cursor-grabbing'
+        }`}
         aria-label={`Interactive 3D preview for ${productName}`}
       />
 
       {/* Top-Left Minimal Viewport Label */}
       <div className="pointer-events-none absolute top-4 left-4 z-10 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 shadow-sm">
         <div className="text-xs font-medium text-slate-900">{modelName}</div>
-        {detectedZone ? (
-          <div className="text-[11px] text-slate-500 tabular-nums">
-            {detectedZone.displayWidthCm} × {detectedZone.displayHeightCm} cm
-            {detectedZone.kind === 'mug' && detectedZone.printableArcDegrees
-              ? ` · ${detectedZone.printableArcDegrees}° wrap (handle excluded)`
-              : detectedZone.kind === 'shirt'
-                ? ' chest print area'
-                : ' print area'}
-            {imageDims ? ` · Art ${imageDims.w}×${imageDims.h}px` : ''}
-          </div>
-        ) : (
-          <div className="text-[11px] text-slate-500">
-            Drag to rotate · Scroll to zoom
-          </div>
-        )}
+        <div className="text-[11px] text-slate-500 tabular-nums">
+          {moveMode
+            ? 'Move Art active · Drag on outer print area (scroll to zoom)'
+            : activeZoneLabel
+              ? `${activeZoneLabel}${imageDims ? ` · Art ${imageDims.w}×${imageDims.h}px` : ''}`
+              : 'Drag to rotate · Scroll to zoom'}
+        </div>
       </div>
 
       {/* 2D Artwork Inset Toggle */}
@@ -772,113 +1052,185 @@ export function Product3DPreview({
         </button>
 
         {!controlsCollapsed && (
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-md">
-            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-              {(
-                [
-                  ['threeQuarter', '3/4'],
-                  ['front', 'Front'],
-                  ['side', 'Side'],
-                  ['top', 'Top'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => handlePresetClick(key)}
-                  className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                    activePreset === key
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+          <div className="pointer-events-auto flex max-w-full flex-col items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-md">
+            {(detectedZone?.kind === 'shirt' || moveMode) && (
+              <div className="flex flex-wrap items-center justify-center gap-2 border-b border-slate-100 pb-2">
+                {detectedZone?.kind === 'shirt' && (
+                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                    {SHIRT_PRESET_LABELS.map(([presetKey, label]) => (
+                      <button
+                        key={presetKey}
+                        type="button"
+                        onClick={() => handleShirtPresetClick(presetKey)}
+                        className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          shirtPreset === presetKey
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-            <div className="h-5 w-px bg-slate-200" aria-hidden="true" />
+                {moveMode && textureUrl && (
+                  <div className="flex items-center gap-2 rounded-lg bg-blue-50/70 px-2.5 py-1">
+                    <label
+                      htmlFor="art-scale-slider"
+                      className="text-[11px] font-medium text-slate-700"
+                    >
+                      Size
+                    </label>
+                    <input
+                      id="art-scale-slider"
+                      type="range"
+                      min={0.22}
+                      max={1.0}
+                      step={0.02}
+                      value={artScale}
+                      onChange={(e) => handleScaleChange(Number(e.target.value))}
+                      className="h-1.5 w-24 cursor-pointer accent-blue-700"
+                    />
+                    <span className="w-8 text-right font-mono text-[11px] text-slate-600 tabular-nums">
+                      {Math.round(artScale * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => sceneApiRef.current?.resetPlacement()}
+                      className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Center
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
-            <button
-              type="button"
-              onClick={handleResetView}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                {(
+                  [
+                    ['threeQuarter', '3/4'],
+                    ['front', 'Front'],
+                    ['side', 'Side'],
+                    ['top', 'Top'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handlePresetClick(key)}
+                    className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      activePreset === key
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-            <button
-              type="button"
-              onClick={handleToggleAutoRotate}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                autoRotate
-                  ? 'border-blue-600 bg-blue-50 text-blue-700'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <RotateCw className="h-3.5 w-3.5" />
-              <span>Spin</span>
-            </button>
+              <div className="h-5 w-px bg-slate-200" aria-hidden="true" />
 
-            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-              {(
-                [
-                  ['auto', 'Auto'],
-                  ['white', 'White'],
-                  ['black', 'Black'],
-                ] as const
-              ).map(([modeKey, label]) => (
-                <button
-                  key={modeKey}
-                  type="button"
-                  onClick={() => setBaseMode(modeKey)}
-                  title="Base material color"
-                  className={`whitespace-nowrap shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                    baseMode === modeKey
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {textureUrl && (
               <button
                 type="button"
-                onClick={() => setShow2DOverlay((v) => !v)}
+                onClick={handleResetView}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reset</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleAutoRotate}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  show2DOverlay
+                  autoRotate
                     ? 'border-blue-600 bg-blue-50 text-blue-700'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <Eye className="h-3.5 w-3.5" />
-                <span>2D Art</span>
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>Spin</span>
               </button>
-            )}
 
-            {onUploadCustomTexture && (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleLocalFileChange}
-                  className="hidden"
-                />
+              {textureUrl && (
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                  onClick={handleToggleMoveMode}
+                  aria-pressed={moveMode}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    moveMode
+                      ? 'border-blue-700 bg-blue-700 text-white shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Test PNG</span>
+                  <Move className="h-3.5 w-3.5" />
+                  <span>Move Art</span>
                 </button>
-              </>
-            )}
+              )}
+
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                {(
+                  [
+                    ['auto', 'Auto'],
+                    ['white', 'White'],
+                    ['black', 'Black'],
+                  ] as const
+                ).map(([modeKey, label]) => (
+                  <button
+                    key={modeKey}
+                    type="button"
+                    onClick={() => setBaseMode(modeKey)}
+                    title="Base material color"
+                    className={`whitespace-nowrap shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                      baseMode === modeKey
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {textureUrl && (
+                <button
+                  type="button"
+                  onClick={() => setShow2DOverlay((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    show2DOverlay
+                      ? 'border-blue-600 bg-blue-50 text-blue-700'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>2D Art</span>
+                </button>
+              )}
+
+              {onUploadCustomTexture && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleLocalFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Test PNG</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>

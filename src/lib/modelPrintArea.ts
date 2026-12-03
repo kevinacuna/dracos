@@ -1,6 +1,25 @@
 import * as THREE from 'three';
 import type { ProductType } from '../types/dracos';
 
+export type ShirtPlacementPreset = 'middle' | 'leftChest' | 'rightChest' | 'back';
+
+export interface DesignPlacement {
+  /** Normalized center X in printable UV space [0..1] (0.5 = horizontal center) */
+  centerU: number;
+  /** Normalized center Y in printable UV space [0..1] (0.5 = vertical middle, 1 = top) */
+  centerV: number;
+  /** Fraction of printable zone box to fit inside (0.2..1.0) */
+  boxScale: number;
+}
+
+export interface PrintSurfaceInfo {
+  mesh: THREE.Mesh;
+  aspectRatio: number;
+  displayWidthCm: number;
+  displayHeightCm: number;
+  usesStandardUvFlipY: boolean;
+}
+
 export interface DetectedPrintZone {
   kind: 'mug' | 'shirt' | 'generic';
   printableWidth: number;
@@ -11,7 +30,31 @@ export interface DetectedPrintZone {
   handleExcludedDegrees?: number;
   printableArcDegrees?: number;
   usesStandardUvFlipY: boolean;
+  frontSurface: PrintSurfaceInfo;
+  backSurface?: PrintSurfaceInfo;
 }
+
+export const SHIRT_PRESET_PLACEMENTS: Record<
+  ShirtPlacementPreset,
+  DesignPlacement
+> = {
+  middle: { centerU: 0.5, centerV: 0.58, boxScale: 0.74 },
+  leftChest: { centerU: 0.71, centerV: 0.73, boxScale: 0.34 },
+  rightChest: { centerU: 0.29, centerV: 0.73, boxScale: 0.34 },
+  back: { centerU: 0.5, centerV: 0.62, boxScale: 0.76 },
+};
+
+export const MUG_DEFAULT_PLACEMENT: DesignPlacement = {
+  centerU: 0.5,
+  centerV: 0.5,
+  boxScale: 0.96,
+};
+
+export const GENERIC_DEFAULT_PLACEMENT: DesignPlacement = {
+  centerU: 0.5,
+  centerV: 0.5,
+  boxScale: 0.94,
+};
 
 const HANDLE_RADIAL_THRESHOLD = 1.08;
 const HANDLE_CLEARANCE_RAD = (18 * Math.PI) / 180;
@@ -201,7 +244,6 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
 
   const isPrintableVert = new Uint8Array(count);
   const thetaStart = handleCenter + excludedHalfArc;
-
   const uvArray = new Float32Array(count * 2);
 
   for (let i = 0; i < count; i++) {
@@ -253,7 +295,6 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
     }
   }
 
-  // Fallback to single generic mesh if classification yielded too few triangles
   if (printIndices.length < 60) {
     return null;
   }
@@ -275,7 +316,6 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
   mesh.userData.dracosBaseMaterial = baseMaterial;
   mesh.userData.dracosPrintMaterial = printMaterial;
 
-  // Tag any secondary meshes on custom mug GLBs as base ceramic
   root.traverse((obj) => {
     const other = obj as THREE.Mesh;
     if (!other.isMesh || other === mesh) return;
@@ -286,16 +326,26 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
   });
 
   const cmScale = MUG_REF_HEIGHT_CM / totalHeight;
+  const displayWidthCm = Number((printableWidth * cmScale).toFixed(1));
+  const displayHeightCm = Number((printableHeight * cmScale).toFixed(1));
+
   return {
     kind: 'mug',
     printableWidth,
     printableHeight,
     aspectRatio,
-    displayWidthCm: Number((printableWidth * cmScale).toFixed(1)),
-    displayHeightCm: Number((printableHeight * cmScale).toFixed(1)),
+    displayWidthCm,
+    displayHeightCm,
     handleExcludedDegrees: Math.round(((2 * excludedHalfArc) * 180) / Math.PI),
     printableArcDegrees: Math.round((printableArc * 180) / Math.PI),
     usesStandardUvFlipY: true,
+    frontSurface: {
+      mesh,
+      aspectRatio,
+      displayWidthCm,
+      displayHeightCm,
+      usesStandardUvFlipY: true,
+    },
   };
 }
 
@@ -309,15 +359,161 @@ function getNodeHierarchyName(obj: THREE.Object3D): string {
   return parts.join(' ').toLowerCase();
 }
 
+interface ShirtPanelCandidate {
+  mesh: THREE.Mesh;
+  positions: Float32Array;
+  normals: Float32Array;
+  count: number;
+  avgNz: number;
+  area: number;
+  nameHint: string;
+}
+
+function configureTorsoPanelPrintArea(
+  panel: ShirtPanelCandidate,
+  facingSign: 1 | -1,
+): {
+  surface: PrintSurfaceInfo;
+  printableWidth: number;
+  printableHeight: number;
+} | null {
+  const { mesh, positions, normals, count } = panel;
+
+  let xMin = Infinity;
+  let xMax = -Infinity;
+  for (let i = 0; i < count; i++) {
+    if (normals[i * 3 + 2] * facingSign < 0.25) continue;
+    const x = positions[i * 3];
+    if (x < xMin) xMin = x;
+    if (x > xMax) xMax = x;
+  }
+  if (!Number.isFinite(xMin) || !Number.isFinite(xMax)) return null;
+
+  const torsoWidth = Math.max(xMax - xMin, 1e-4);
+  const approxCenterX = (xMin + xMax) / 2;
+
+  let collarBottomY = -Infinity;
+  let hemY = Infinity;
+  for (let i = 0; i < count; i++) {
+    if (normals[i * 3 + 2] * facingSign < 0.25) continue;
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    if (Math.abs(x - approxCenterX) < torsoWidth * 0.08) {
+      if (y > collarBottomY) collarBottomY = y;
+      if (y < hemY) hemY = y;
+    }
+  }
+  const centerTorsoH = Math.max(collarBottomY - hemY, 1e-4);
+
+  const chestBandLow = hemY + 0.45 * centerTorsoH;
+  const chestBandHigh = hemY + 0.8 * centerTorsoH;
+  let chestMinX = Infinity;
+  let chestMaxX = -Infinity;
+  for (let i = 0; i < count; i++) {
+    if (normals[i * 3 + 2] * facingSign < 0.25) continue;
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    if (y >= chestBandLow && y <= chestBandHigh) {
+      if (x < chestMinX) chestMinX = x;
+      if (x > chestMaxX) chestMaxX = x;
+    }
+  }
+  const chestWidth = Math.max(chestMaxX - chestMinX, torsoWidth * 0.75);
+  const chestCenterX = (chestMinX + chestMaxX) / 2;
+
+  // Full outer torso printable area (between side seams, below collar, above bottom hem)
+  const widthFactor = facingSign === 1 ? 0.78 : 0.76;
+  const printableWidth = chestWidth * widthFactor;
+  const yPrintMax = collarBottomY - 0.07 * centerTorsoH;
+  const yPrintMin = hemY + 0.14 * centerTorsoH;
+  const printableHeight = Math.max(yPrintMax - yPrintMin, 1e-4);
+  const xPrintMin = chestCenterX - printableWidth / 2;
+  const xPrintMax = chestCenterX + printableWidth / 2;
+  const aspectRatio = printableWidth / printableHeight;
+
+  const isPrintVert = new Uint8Array(count);
+  const uvArray = new Float32Array(count * 2);
+
+  for (let i = 0; i < count; i++) {
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    const nzFacing = normals[i * 3 + 2] * facingSign;
+    const inside =
+      nzFacing > 0.3 &&
+      x >= xPrintMin &&
+      x <= xPrintMax &&
+      y >= yPrintMin &&
+      y <= yPrintMax;
+
+    if (inside) {
+      isPrintVert[i] = 1;
+    }
+
+    // Back panel looks from -Z toward +Z, so viewer's left-to-right runs from +X to -X
+    const uRaw =
+      facingSign === 1
+        ? (x - xPrintMin) / printableWidth
+        : (xPrintMax - x) / printableWidth;
+    uvArray[i * 2] = THREE.MathUtils.clamp(uRaw, 0, 1);
+    uvArray[i * 2 + 1] = THREE.MathUtils.clamp(
+      (y - yPrintMin) / printableHeight,
+      0,
+      1,
+    );
+  }
+
+  const rawIndices = ensureIndexedGeometry(mesh.geometry);
+  const fabricIndices: number[] = [];
+  const printIndices: number[] = [];
+
+  for (let t = 0; t < rawIndices.length; t += 3) {
+    const a = rawIndices[t];
+    const b = rawIndices[t + 1];
+    const c = rawIndices[t + 2];
+    if (isPrintVert[a] || isPrintVert[b] || isPrintVert[c]) {
+      printIndices.push(a, b, c);
+    } else {
+      fabricIndices.push(a, b, c);
+    }
+  }
+
+  if (printIndices.length < 30) {
+    return null;
+  }
+
+  const reordered = new Uint32Array(fabricIndices.length + printIndices.length);
+  reordered.set(fabricIndices, 0);
+  reordered.set(printIndices, fabricIndices.length);
+
+  mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(uvArray, 2));
+  mesh.geometry.setIndex(new THREE.BufferAttribute(reordered, 1));
+  mesh.geometry.clearGroups();
+  mesh.geometry.addGroup(0, fabricIndices.length, 0);
+  mesh.geometry.addGroup(fabricIndices.length, printIndices.length, 1);
+
+  const fabricMaterial = cloneMaterialPreservingFinish(mesh.material, 0.86);
+  const printMaterial = cloneMaterialPreservingFinish(mesh.material, 0.82);
+  disposeMaterialSet(mesh.material);
+  mesh.material = [fabricMaterial, printMaterial];
+  mesh.userData.dracosBaseMaterial = fabricMaterial;
+  mesh.userData.dracosPrintMaterial = printMaterial;
+
+  const cmScale = SHIRT_REF_CHEST_CM / chestWidth;
+  return {
+    surface: {
+      mesh,
+      aspectRatio,
+      displayWidthCm: Number((printableWidth * cmScale).toFixed(1)),
+      displayHeightCm: Number((printableHeight * cmScale).toFixed(1)),
+      usesStandardUvFlipY: true,
+    },
+    printableWidth,
+    printableHeight,
+  };
+}
+
 function prepareShirtPrintZone(root: THREE.Group): DetectedPrintZone | null {
-  const candidates: Array<{
-    mesh: THREE.Mesh;
-    score: number;
-    positions: Float32Array;
-    normals: Float32Array;
-    count: number;
-    avgNz: number;
-  }> = [];
+  const candidates: ShirtPanelCandidate[] = [];
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -343,146 +539,60 @@ function prepareShirtPrintZone(root: THREE.Group): DetectedPrintZone | null {
     const avgNz = nzSum / Math.max(count, 1);
     const area = (maxX - minX) * (maxY - minY);
     const nameHint = getNodeHierarchyName(mesh);
-    const isFrontHint = nameHint.includes('body_front') || nameHint.includes('front');
-    const score =
-      avgNz > 0.2 ? area * (isFrontHint ? 4 : 1) * (count > 2000 ? 2 : 1) : -1;
-    candidates.push({ mesh, score, positions, normals, count, avgNz });
+    candidates.push({ mesh, positions, normals, count, avgNz, area, nameHint });
   });
 
-  candidates.sort((a, b) => b.score - a.score);
-  const front = candidates[0];
-  if (!front || front.score <= 0) return null;
+  const scorePanel = (c: ShirtPanelCandidate, sign: 1 | -1) => {
+    if (c.avgNz * sign <= 0.2) return -1;
+    const keyword = sign === 1 ? 'body_front' : 'body_back';
+    const altKeyword = sign === 1 ? 'front' : 'back';
+    const boost = c.nameHint.includes(keyword)
+      ? 4
+      : c.nameHint.includes(altKeyword)
+        ? 2
+        : 1;
+    return c.area * boost * (c.count > 2000 ? 2 : 1);
+  };
 
-  const { mesh: frontMesh, positions, normals, count } = front;
-  let xMin = Infinity;
-  let xMax = -Infinity;
-  for (let i = 0; i < count; i++) {
-    const x = positions[i * 3];
-    if (x < xMin) xMin = x;
-    if (x > xMax) xMax = x;
-  }
-  const torsoWidth = Math.max(xMax - xMin, 1e-4);
-  const approxCenterX = (xMin + xMax) / 2;
+  const frontCandidate = [...candidates]
+    .sort((a, b) => scorePanel(b, 1) - scorePanel(a, 1))[0];
+  if (!frontCandidate || scorePanel(frontCandidate, 1) <= 0) return null;
 
-  // Measure center collar dip & bottom hem
-  let collarBottomY = -Infinity;
-  let hemY = Infinity;
-  for (let i = 0; i < count; i++) {
-    const x = positions[i * 3];
-    const y = positions[i * 3 + 1];
-    if (Math.abs(x - approxCenterX) < torsoWidth * 0.08) {
-      if (y > collarBottomY) collarBottomY = y;
-      if (y < hemY) hemY = y;
-    }
-  }
-  const centerTorsoH = Math.max(collarBottomY - hemY, 1e-4);
+  const frontSetup = configureTorsoPanelPrintArea(frontCandidate, 1);
+  if (!frontSetup) return null;
 
-  // Measure chest width across the mid-upper torso (between armholes and waist)
-  const chestBandLow = hemY + 0.45 * centerTorsoH;
-  const chestBandHigh = hemY + 0.78 * centerTorsoH;
-  let chestMinX = Infinity;
-  let chestMaxX = -Infinity;
-  for (let i = 0; i < count; i++) {
-    const x = positions[i * 3];
-    const y = positions[i * 3 + 1];
-    if (y >= chestBandLow && y <= chestBandHigh) {
-      if (x < chestMinX) chestMinX = x;
-      if (x > chestMaxX) chestMaxX = x;
-    }
-  }
-  const chestWidth = Math.max(chestMaxX - chestMinX, torsoWidth * 0.75);
-  const chestCenterX = (chestMinX + chestMaxX) / 2;
+  const backCandidate = [...candidates]
+    .filter((c) => c.mesh !== frontCandidate.mesh)
+    .sort((a, b) => scorePanel(b, -1) - scorePanel(a, -1))[0];
 
-  // Standard front chest printable zone inside outer front torso
-  const printableWidth = chestWidth * 0.62;
-  const yPrintMax = collarBottomY - 0.09 * centerTorsoH;
-  const yPrintMin = hemY + 0.29 * centerTorsoH;
-  const printableHeight = Math.max(yPrintMax - yPrintMin, 1e-4);
-  const xPrintMin = chestCenterX - printableWidth / 2;
-  const xPrintMax = chestCenterX + printableWidth / 2;
-  const aspectRatio = printableWidth / printableHeight;
-
-  const isPrintVert = new Uint8Array(count);
-  const uvArray = new Float32Array(count * 2);
-
-  for (let i = 0; i < count; i++) {
-    const x = positions[i * 3];
-    const y = positions[i * 3 + 1];
-    const nz = normals[i * 3 + 2];
-    const inside =
-      nz > 0.25 &&
-      x >= xPrintMin &&
-      x <= xPrintMax &&
-      y >= yPrintMin &&
-      y <= yPrintMax;
-
-    if (inside) {
-      isPrintVert[i] = 1;
-    }
-
-    // Clamp planar chest UVs so border triangles transition smoothly into solid fabric border
-    uvArray[i * 2] = THREE.MathUtils.clamp((x - xPrintMin) / printableWidth, 0, 1);
-    uvArray[i * 2 + 1] = THREE.MathUtils.clamp(
-      (y - yPrintMin) / printableHeight,
-      0,
-      1,
-    );
+  let backSetup: ReturnType<typeof configureTorsoPanelPrintArea> = null;
+  if (backCandidate && scorePanel(backCandidate, -1) > 0) {
+    backSetup = configureTorsoPanelPrintArea(backCandidate, -1);
   }
 
-  const rawIndices = ensureIndexedGeometry(frontMesh.geometry);
-  const fabricIndices: number[] = [];
-  const printIndices: number[] = [];
-
-  for (let t = 0; t < rawIndices.length; t += 3) {
-    const a = rawIndices[t];
-    const b = rawIndices[t + 1];
-    const c = rawIndices[t + 2];
-    if (isPrintVert[a] || isPrintVert[b] || isPrintVert[c]) {
-      printIndices.push(a, b, c);
-    } else {
-      fabricIndices.push(a, b, c);
-    }
-  }
-
-  if (printIndices.length < 30) {
-    return null;
-  }
-
-  const reordered = new Uint32Array(fabricIndices.length + printIndices.length);
-  reordered.set(fabricIndices, 0);
-  reordered.set(printIndices, fabricIndices.length);
-
-  frontMesh.geometry.setAttribute('uv', new THREE.BufferAttribute(uvArray, 2));
-  frontMesh.geometry.setIndex(new THREE.BufferAttribute(reordered, 1));
-  frontMesh.geometry.clearGroups();
-  frontMesh.geometry.addGroup(0, fabricIndices.length, 0);
-  frontMesh.geometry.addGroup(fabricIndices.length, printIndices.length, 1);
-
-  const fabricMaterial = cloneMaterialPreservingFinish(frontMesh.material, 0.86);
-  const printMaterial = cloneMaterialPreservingFinish(frontMesh.material, 0.82);
-  disposeMaterialSet(frontMesh.material);
-  frontMesh.material = [fabricMaterial, printMaterial];
-  frontMesh.userData.dracosBaseMaterial = fabricMaterial;
-  frontMesh.userData.dracosPrintMaterial = printMaterial;
-
-  // All remaining meshes (back, sleeves, collar ribbing, inner lining) stay solid garment color
   for (const item of candidates) {
-    if (item.mesh === frontMesh) continue;
+    if (
+      item.mesh === frontCandidate.mesh ||
+      (backSetup && item.mesh === backCandidate?.mesh)
+    ) {
+      continue;
+    }
     const mat = cloneMaterialPreservingFinish(item.mesh.material, 0.86);
     disposeMaterialSet(item.mesh.material);
     item.mesh.material = mat;
     item.mesh.userData.dracosBaseMaterial = mat;
   }
 
-  const cmScale = SHIRT_REF_CHEST_CM / chestWidth;
   return {
     kind: 'shirt',
-    printableWidth,
-    printableHeight,
-    aspectRatio,
-    displayWidthCm: Number((printableWidth * cmScale).toFixed(1)),
-    displayHeightCm: Number((printableHeight * cmScale).toFixed(1)),
+    printableWidth: frontSetup.printableWidth,
+    printableHeight: frontSetup.printableHeight,
+    aspectRatio: frontSetup.surface.aspectRatio,
+    displayWidthCm: frontSetup.surface.displayWidthCm,
+    displayHeightCm: frontSetup.surface.displayHeightCm,
     usesStandardUvFlipY: true,
+    frontSurface: frontSetup.surface,
+    backSurface: backSetup?.surface,
   };
 }
 
@@ -493,9 +603,11 @@ function prepareGenericPrintZone(root: THREE.Group): DetectedPrintZone {
   const height = Math.max(size.y, 0.001);
   const aspectRatio = width / height;
 
+  let primaryMesh: THREE.Mesh | null = null;
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
+    if (!primaryMesh) primaryMesh = mesh;
     const mat = cloneMaterialPreservingFinish(mesh.material, 0.55);
     disposeMaterialSet(mesh.material);
     mesh.material = mat;
@@ -504,14 +616,24 @@ function prepareGenericPrintZone(root: THREE.Group): DetectedPrintZone {
   });
 
   const cmScale = 10.0 / Math.max(width, height);
+  const displayWidthCm = Number((width * cmScale).toFixed(1));
+  const displayHeightCm = Number((height * cmScale).toFixed(1));
+
   return {
     kind: 'generic',
     printableWidth: width,
     printableHeight: height,
     aspectRatio,
-    displayWidthCm: Number((width * cmScale).toFixed(1)),
-    displayHeightCm: Number((height * cmScale).toFixed(1)),
+    displayWidthCm,
+    displayHeightCm,
     usesStandardUvFlipY: false,
+    frontSurface: {
+      mesh: primaryMesh!,
+      aspectRatio,
+      displayWidthCm,
+      displayHeightCm,
+      usesStandardUvFlipY: false,
+    },
   };
 }
 
