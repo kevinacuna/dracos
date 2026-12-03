@@ -21,7 +21,7 @@ export interface PrintSurfaceInfo {
 }
 
 export interface DetectedPrintZone {
-  kind: 'mug' | 'shirt' | 'generic';
+  kind: 'mug' | 'shirt' | 'pencil' | 'generic';
   printableWidth: number;
   printableHeight: number;
   aspectRatio: number;
@@ -29,6 +29,7 @@ export interface DetectedPrintZone {
   displayHeightCm: number;
   handleExcludedDegrees?: number;
   printableArcDegrees?: number;
+  hasAccentZone?: boolean;
   usesStandardUvFlipY: boolean;
   frontSurface: PrintSurfaceInfo;
   backSurface?: PrintSurfaceInfo;
@@ -50,6 +51,12 @@ export const MUG_DEFAULT_PLACEMENT: DesignPlacement = {
   boxScale: 0.96,
 };
 
+export const PENCIL_DEFAULT_PLACEMENT: DesignPlacement = {
+  centerU: 0.5,
+  centerV: 0.5,
+  boxScale: 0.88,
+};
+
 export const GENERIC_DEFAULT_PLACEMENT: DesignPlacement = {
   centerU: 0.5,
   centerV: 0.5,
@@ -60,6 +67,7 @@ const HANDLE_RADIAL_THRESHOLD = 1.08;
 const HANDLE_CLEARANCE_RAD = (18 * Math.PI) / 180;
 const MUG_REF_HEIGHT_CM = 9.5;
 const SHIRT_REF_CHEST_CM = 50.0;
+const PENCIL_REF_LENGTH_CM = 17.5;
 
 function angleDiff(a: number, b: number): number {
   return Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -243,6 +251,8 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
   const aspectRatio = printableWidth / printableHeight;
 
   const isPrintableVert = new Uint8Array(count);
+  const isHandleVert = new Uint8Array(count);
+  const isInnerVert = new Uint8Array(count);
   const thetaStart = handleCenter + excludedHalfArc;
   const uvArray = new Float32Array(count * 2);
 
@@ -251,12 +261,25 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
     const y = positions[i * 3 + 1];
     const dz = positions[i * 3 + 2] - cz;
     const r = Math.hypot(dx, dz);
+    const ny = normals[i * 3 + 1];
 
     const radialDot =
       (dx * normals[i * 3] + dz * normals[i * 3 + 2]) / Math.max(r, 1e-6);
     const theta = Math.atan2(dz, dx);
     const outsideHandle =
       !hasHandle || Math.abs(angleDiff(theta, handleCenter)) >= excludedHalfArc;
+
+    if (hasHandle && r > outerR * 1.058) {
+      isHandleVert[i] = 1;
+    } else if (
+      (radialDot < -0.25 && r < outerR * 0.99) ||
+      (y >= yMin + 0.065 * totalHeight &&
+        y <= yMin + 0.14 * totalHeight &&
+        r < outerR * 0.95 &&
+        ny > 0.25)
+    ) {
+      isInnerVert[i] = 1;
+    }
 
     const printable =
       r >= outerR * 0.95 &&
@@ -283,6 +306,7 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
   const rawIndices = ensureIndexedGeometry(geometry);
   const baseIndices: number[] = [];
   const printIndices: number[] = [];
+  const accentIndices: number[] = [];
 
   for (let t = 0; t < rawIndices.length; t += 3) {
     const a = rawIndices[t];
@@ -290,6 +314,13 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
     const c = rawIndices[t + 2];
     if (isPrintableVert[a] && isPrintableVert[b] && isPrintableVert[c]) {
       printIndices.push(a, b, c);
+    } else if (
+      isHandleVert[a] ||
+      isHandleVert[b] ||
+      isHandleVert[c] ||
+      (isInnerVert[a] && isInnerVert[b] && isInnerVert[c])
+    ) {
+      accentIndices.push(a, b, c);
     } else {
       baseIndices.push(a, b, c);
     }
@@ -299,22 +330,55 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
     return null;
   }
 
-  const reordered = new Uint32Array(baseIndices.length + printIndices.length);
+  const hasAccentZone = accentIndices.length >= 30;
+  const reordered = new Uint32Array(
+    baseIndices.length + printIndices.length + accentIndices.length,
+  );
   reordered.set(baseIndices, 0);
   reordered.set(printIndices, baseIndices.length);
+  if (accentIndices.length > 0) {
+    reordered.set(accentIndices, baseIndices.length + printIndices.length);
+  }
 
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvArray, 2));
   geometry.setIndex(new THREE.BufferAttribute(reordered, 1));
   geometry.clearGroups();
   geometry.addGroup(0, baseIndices.length, 0);
   geometry.addGroup(baseIndices.length, printIndices.length, 1);
+  if (hasAccentZone) {
+    geometry.addGroup(
+      baseIndices.length + printIndices.length,
+      accentIndices.length,
+      2,
+    );
+  } else if (accentIndices.length > 0) {
+    geometry.clearGroups();
+    reordered.set(baseIndices, 0);
+    reordered.set(accentIndices, baseIndices.length);
+    reordered.set(printIndices, baseIndices.length + accentIndices.length);
+    geometry.setIndex(new THREE.BufferAttribute(reordered, 1));
+    geometry.addGroup(0, baseIndices.length + accentIndices.length, 0);
+    geometry.addGroup(
+      baseIndices.length + accentIndices.length,
+      printIndices.length,
+      1,
+    );
+  }
 
-  const baseMaterial = cloneMaterialPreservingFinish(mesh.material, 0.28);
-  const printMaterial = cloneMaterialPreservingFinish(mesh.material, 0.24);
+  const baseMaterial = cloneMaterialPreservingFinish(mesh.material, 0.26);
+  const printMaterial = cloneMaterialPreservingFinish(mesh.material, 0.22);
+  const accentMaterial = cloneMaterialPreservingFinish(mesh.material, 0.24);
   disposeMaterialSet(mesh.material);
-  mesh.material = [baseMaterial, printMaterial];
+  mesh.material = hasAccentZone
+    ? [baseMaterial, printMaterial, accentMaterial]
+    : [baseMaterial, printMaterial];
   mesh.userData.dracosBaseMaterial = baseMaterial;
   mesh.userData.dracosPrintMaterial = printMaterial;
+  if (hasAccentZone) {
+    mesh.userData.dracosAccentMaterial = accentMaterial;
+  } else {
+    accentMaterial.dispose();
+  }
 
   root.traverse((obj) => {
     const other = obj as THREE.Mesh;
@@ -338,6 +402,7 @@ function prepareMugPrintZone(root: THREE.Group): DetectedPrintZone | null {
     displayHeightCm,
     handleExcludedDegrees: Math.round(((2 * excludedHalfArc) * 180) / Math.PI),
     printableArcDegrees: Math.round((printableArc * 180) / Math.PI),
+    hasAccentZone,
     usesStandardUvFlipY: true,
     frontSurface: {
       mesh,
@@ -593,6 +658,165 @@ function prepareShirtPrintZone(root: THREE.Group): DetectedPrintZone | null {
     usesStandardUvFlipY: true,
     frontSurface: frontSetup.surface,
     backSurface: backSetup?.surface,
+  };
+}
+
+export function buildProceduralPencilScene(): {
+  root: THREE.Group;
+  zone: DetectedPrintZone;
+} {
+  const root = new THREE.Group();
+  root.name = 'DracosProceduralPencil';
+
+  const r = 0.044;
+  const eraserLen = 0.068;
+  const ferruleLen = 0.082;
+  const barrelLen = 0.68;
+  const woodLen = 0.125;
+  const tipLen = 0.045;
+
+  // Center total pencil around x = 0 (-0.50 .. +0.50)
+  const eraserX = -0.5 + eraserLen / 2;
+  const ferruleX = -0.5 + eraserLen + ferruleLen / 2;
+  const barrelMinX = -0.5 + eraserLen + ferruleLen;
+  const barrelX = barrelMinX + barrelLen / 2;
+  const woodX = barrelMinX + barrelLen + woodLen / 2;
+  const tipX = barrelMinX + barrelLen + woodLen + tipLen / 2;
+
+  // 1. Pink Eraser + end cap
+  const eraserGeo = new THREE.CylinderGeometry(r * 0.96, r * 0.96, eraserLen, 36);
+  eraserGeo.rotateZ(-Math.PI / 2);
+  const eraserMat = new THREE.MeshStandardMaterial({
+    color: '#f28b9c',
+    roughness: 0.78,
+    metalness: 0.02,
+    envMapIntensity: 0.75,
+  });
+  const eraserMesh = new THREE.Mesh(eraserGeo, eraserMat);
+  eraserMesh.position.x = eraserX;
+  eraserMesh.name = 'Pencil_Eraser';
+  root.add(eraserMesh);
+
+  // 2. Crimped Brass Ferrule
+  const ferruleGeo = new THREE.CylinderGeometry(r * 1.03, r * 1.03, ferruleLen, 36);
+  ferruleGeo.rotateZ(-Math.PI / 2);
+  const ferruleMat = new THREE.MeshStandardMaterial({
+    color: '#d4af37',
+    roughness: 0.28,
+    metalness: 0.78,
+    envMapIntensity: 1.0,
+  });
+  const ferruleMesh = new THREE.Mesh(ferruleGeo, ferruleMat);
+  ferruleMesh.position.x = ferruleX;
+  ferruleMesh.name = 'Pencil_Ferrule';
+  root.add(ferruleMesh);
+
+  // Subtle ferrule crimp rings
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: '#9c7c1c',
+    roughness: 0.36,
+    metalness: 0.7,
+  });
+  for (const offset of [-0.022, 0.022]) {
+    const ringGeo = new THREE.TorusGeometry(r * 1.03, 0.0025, 10, 36);
+    ringGeo.rotateY(Math.PI / 2);
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.x = ferruleX + offset;
+    root.add(ringMesh);
+  }
+
+  // 3. Outer Printable Lacquered Barrel (seam at -Z back, v=0.5 centered at +Z front)
+  const barrelGeo = new THREE.CylinderGeometry(
+    r,
+    r,
+    barrelLen,
+    48,
+    1,
+    true,
+    Math.PI,
+    Math.PI * 2,
+  );
+  barrelGeo.rotateZ(-Math.PI / 2);
+
+  const posAttr = barrelGeo.getAttribute('position');
+  const uvAttr = barrelGeo.getAttribute('uv');
+  const uvArr = new Float32Array(posAttr.count * 2);
+  for (let i = 0; i < posAttr.count; i++) {
+    const localX = posAttr.getX(i);
+    const u = THREE.MathUtils.clamp((localX + barrelLen / 2) / barrelLen, 0, 1);
+    const v = uvAttr.getX(i); // 0 (-Z) -> 0.25 (-Y) -> 0.5 (+Z front) -> 0.75 (+Y) -> 1 (-Z)
+    uvArr[i * 2] = u;
+    uvArr[i * 2 + 1] = v;
+  }
+  barrelGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+
+  const barrelPrintMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.34,
+    metalness: 0.04,
+    envMapIntensity: 0.9,
+  });
+  const barrelMesh = new THREE.Mesh(barrelGeo, barrelPrintMat);
+  barrelMesh.position.x = barrelX;
+  barrelMesh.name = 'Pencil_Barrel_Printable';
+  barrelMesh.userData.dracosPrintMaterial = barrelPrintMat;
+  barrelMesh.userData.dracosBaseMaterial = barrelPrintMat;
+  root.add(barrelMesh);
+
+  // 4. Sharpened Cedar Wood Cone
+  const woodGeo = new THREE.CylinderGeometry(0.011, r, woodLen, 36);
+  woodGeo.rotateZ(-Math.PI / 2);
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: '#e3b788',
+    roughness: 0.84,
+    metalness: 0.0,
+    envMapIntensity: 0.6,
+  });
+  const woodMesh = new THREE.Mesh(woodGeo, woodMat);
+  woodMesh.position.x = woodX;
+  woodMesh.name = 'Pencil_WoodCone';
+  root.add(woodMesh);
+
+  // 5. Graphite Tip
+  const tipGeo = new THREE.CylinderGeometry(0.0012, 0.011, tipLen, 24);
+  tipGeo.rotateZ(-Math.PI / 2);
+  const tipMat = new THREE.MeshStandardMaterial({
+    color: '#23262d',
+    roughness: 0.42,
+    metalness: 0.25,
+    envMapIntensity: 0.85,
+  });
+  const tipMesh = new THREE.Mesh(tipGeo, tipMat);
+  tipMesh.position.x = tipX;
+  tipMesh.name = 'Pencil_GraphiteTip';
+  root.add(tipMesh);
+
+  root.updateMatrixWorld(true);
+
+  const circumference = 2 * Math.PI * r;
+  const aspectRatio = barrelLen / circumference;
+  const cmScale = PENCIL_REF_LENGTH_CM / 1.0;
+  const displayWidthCm = Number((barrelLen * cmScale).toFixed(1));
+  const displayHeightCm = Number((circumference * cmScale).toFixed(1));
+
+  return {
+    root,
+    zone: {
+      kind: 'pencil',
+      printableWidth: barrelLen,
+      printableHeight: circumference,
+      aspectRatio,
+      displayWidthCm,
+      displayHeightCm,
+      usesStandardUvFlipY: true,
+      frontSurface: {
+        mesh: barrelMesh,
+        aspectRatio,
+        displayWidthCm,
+        displayHeightCm,
+        usesStandardUvFlipY: true,
+      },
+    },
   };
 }
 
