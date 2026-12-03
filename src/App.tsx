@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Check,
   ChevronRight,
@@ -12,7 +11,10 @@ import {
 } from 'lucide-react';
 import { DriveFolderModal } from './components/DriveFolderModal';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
-import { Product3DPreview } from './components/Product3DPreview';
+import {
+  Product3DPreview,
+  type PrintSpecSummary,
+} from './components/Product3DPreview';
 import { WorkspaceGuideModal } from './components/WorkspaceGuideModal';
 import {
   downloadDriveFileAsObjectUrl,
@@ -23,9 +25,10 @@ import {
   clearCachedToken,
   getAccessToken,
   googleSignIn,
-  initAuth,
   logout,
-} from './lib/firebaseAuth';
+  MissingGoogleClientIdError,
+  type GoogleUser,
+} from './lib/googleAuth';
 import { buildSampleCatalog } from './lib/sampleCatalog';
 import type {
   CatalogNode,
@@ -36,10 +39,10 @@ import type {
 
 const STORAGE_DRIVE_FOLDER_KEY = 'dracos.driveRootFolderId';
 
-type ModelOverride = 'auto' | 'cup' | 'shirt' | 'generic';
+type ModelOverride = 'auto' | 'cup' | 'shirt' | 'pencil';
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<GoogleUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -67,6 +70,8 @@ export default function App() {
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [guideModalOpen, setGuideModalOpen] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [copiedSpecs, setCopiedSpecs] = useState(false);
+  const [printSpecs, setPrintSpecs] = useState<PrintSpecSummary | null>(null);
 
   const blobCacheRef = useRef<Map<string, string>>(new Map());
   const studioSectionRef = useRef<HTMLElement | null>(null);
@@ -84,21 +89,6 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
-
-  // Initialize Firebase auth listener
-  useEffect(() => {
-    const unsub = initAuth(
-      (authedUser, token) => {
-        setUser(authedUser);
-        setAccessToken(token);
-      },
-      (maybeUser) => {
-        setUser(maybeUser);
-        setAccessToken(null);
-      },
-    );
-    return () => unsub();
   }, []);
 
   // Revoke object URLs on unmount
@@ -180,6 +170,9 @@ export default function App() {
         setFolderModalOpen(true);
       }
     } catch (err) {
+      if (err instanceof MissingGoogleClientIdError) {
+        setFolderModalOpen(true);
+      }
       setSyncStatus({
         kind: 'error',
         message:
@@ -375,9 +368,9 @@ export default function App() {
         };
       }
       return {
-        url: '/models/generic.glb',
-        name: 'generic.glb',
-        productType: 'GENERIC',
+        url: 'procedural://pencil',
+        name: 'pencil-3d',
+        productType: 'PENCIL',
       };
     }
 
@@ -398,6 +391,17 @@ export default function App() {
       }
     }
 
+    if (
+      selectedProduct.productType === 'PENCIL' &&
+      selectedProduct.modelAsset.endsWith('generic.glb')
+    ) {
+      return {
+        url: 'procedural://pencil',
+        name: 'pencil-3d',
+        productType: 'PENCIL',
+      };
+    }
+
     const fileName = selectedProduct.modelAsset.split('/').pop() ?? 'generic.glb';
     return {
       url: selectedProduct.modelAsset,
@@ -415,12 +419,49 @@ export default function App() {
   const activeProductTitle =
     customTextureName ?? selectedProduct?.name ?? 'Select a design';
 
+  const activeDesignKey = customTextureName
+    ? `custom:${customTextureName}:${resolvedModel.productType}`
+    : selectedProduct
+      ? `${selectedProduct.id}:${resolvedModel.productType}`
+      : `empty:${resolvedModel.productType}`;
+
   const handleCopyProductId = async () => {
     if (!selectedProduct) return;
     try {
       await navigator.clipboard.writeText(selectedProduct.id);
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 1600);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleCopyPrintSpecs = async () => {
+    if (!printSpecs) return;
+    const lines = [
+      `Product: ${activeProductTitle}${selectedProduct ? ` (${selectedProduct.id})` : ''}`,
+      `Type: ${printSpecs.productKind.toUpperCase()}`,
+      `Base Color: ${printSpecs.baseColorHex}`,
+    ];
+    if (printSpecs.accentColorHex) {
+      lines.push(`Handle & Inside Color: ${printSpecs.accentColorHex}`);
+    }
+    if (printSpecs.front) {
+      const f = printSpecs.front;
+      lines.push(
+        `Front Print: ${f.widthCm} x ${f.heightCm} cm (Offset X: ${f.offsetXCm >= 0 ? '+' : ''}${f.offsetXCm} cm, Y: ${f.offsetYCm >= 0 ? '+' : ''}${f.offsetYCm} cm${f.preset ? `, Preset: ${f.preset}` : ''})`,
+      );
+    }
+    if (printSpecs.back) {
+      const b = printSpecs.back;
+      lines.push(
+        `Back Print: ${b.widthCm} x ${b.heightCm} cm (Offset X: ${b.offsetXCm >= 0 ? '+' : ''}${b.offsetXCm} cm, Y: ${b.offsetYCm >= 0 ? '+' : ''}${b.offsetYCm} cm)`,
+      );
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedSpecs(true);
+      setTimeout(() => setCopiedSpecs(false), 1600);
     } catch {
       // Ignore clipboard failure
     }
@@ -806,7 +847,7 @@ export default function App() {
                     ['auto', 'Auto'],
                     ['cup', 'Mug'],
                     ['shirt', 'Shirt'],
-                    ['generic', 'Generic'],
+                    ['pencil', 'Pencil'],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -827,60 +868,143 @@ export default function App() {
 
             <div className="h-[460px] lg:h-[560px]">
               <Product3DPreview
+                designKey={activeDesignKey}
                 modelUrl={resolvedModel.url}
                 modelName={resolvedModel.name}
                 textureUrl={activeTextureUrl}
                 productType={resolvedModel.productType}
                 productName={activeProductTitle}
                 onUploadCustomTexture={handleUploadCustomTexture}
+                onPrintSpecsChange={setPrintSpecs}
               />
             </div>
 
-            {/* Product Specification Footer */}
-            {selectedProduct && (
+            {/* Product & Print Specification Footer */}
+            {(selectedProduct || printSpecs) && (
               <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                  <div className="text-[11px] font-medium text-slate-500 uppercase">
-                    Product ID
+                {selectedProduct && (
+                  <div>
+                    <div className="text-[11px] font-medium text-slate-500 uppercase">
+                      Product ID
+                    </div>
+                    <div className="mt-1 flex items-center gap-2">
+                      <span className="truncate font-mono text-xs font-medium text-slate-900">
+                        {selectedProduct.id}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyProductId}
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        {copiedId ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                  <div className="mt-1 flex items-center gap-2">
-                    <span className="truncate font-mono text-xs font-medium text-slate-900">
-                      {selectedProduct.id}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCopyProductId}
-                      className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                    >
-                      {copiedId ? (
-                        <>
-                          <Check className="h-3 w-3 text-emerald-600" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          <span>Copy</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
+                )}
 
-                <div>
-                  <div className="text-[11px] font-medium text-slate-500 uppercase">
-                    Sync State
+                {printSpecs && (
+                  <div className={selectedProduct ? '' : 'sm:col-span-2'}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-500 uppercase">
+                        Production Print Specs
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyPrintSpecs}
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        {copiedSpecs ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>Copy Specs</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="mt-1 space-y-0.5 text-xs text-slate-800 tabular-nums">
+                      {printSpecs.front && (
+                        <div>
+                          {printSpecs.productKind === 'shirt' ? 'Front: ' : 'Print: '}
+                          <span className="font-semibold">
+                            {printSpecs.front.widthCm} × {printSpecs.front.heightCm} cm
+                          </span>
+                          <span className="text-slate-500">
+                            {' '}
+                            ({printSpecs.front.offsetXCm >= 0 ? '+' : ''}
+                            {printSpecs.front.offsetXCm},{' '}
+                            {printSpecs.front.offsetYCm >= 0 ? '+' : ''}
+                            {printSpecs.front.offsetYCm} cm)
+                          </span>
+                        </div>
+                      )}
+                      {printSpecs.back && (
+                        <div>
+                          Back:{' '}
+                          <span className="font-semibold">
+                            {printSpecs.back.widthCm} × {printSpecs.back.heightCm} cm
+                          </span>
+                          <span className="text-slate-500">
+                            {' '}
+                            ({printSpecs.back.offsetXCm >= 0 ? '+' : ''}
+                            {printSpecs.back.offsetXCm},{' '}
+                            {printSpecs.back.offsetYCm >= 0 ? '+' : ''}
+                            {printSpecs.back.offsetYCm} cm)
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="inline-block h-2.5 w-2.5 rounded-sm border border-slate-300"
+                            style={{ backgroundColor: printSpecs.baseColorHex }}
+                          />
+                          Base {printSpecs.baseColorHex}
+                        </span>
+                        {printSpecs.accentColorHex && (
+                          <span className="inline-flex items-center gap-1">
+                            <span
+                              className="inline-block h-2.5 w-2.5 rounded-sm border border-slate-300"
+                              style={{ backgroundColor: printSpecs.accentColorHex }}
+                            />
+                            Glaze {printSpecs.accentColorHex}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-1 text-xs font-medium text-slate-800">
-                    {selectedProduct.downloadState === 'CACHED' && 'Ready for preview'}
-                    {selectedProduct.downloadState === 'DOWNLOADING' &&
-                      'Downloading from Drive...'}
-                    {selectedProduct.downloadState === 'PENDING' &&
-                      'Pending download'}
-                    {selectedProduct.downloadState === 'FAILED' &&
-                      'Download failed'}
+                )}
+
+                {selectedProduct && (
+                  <div>
+                    <div className="text-[11px] font-medium text-slate-500 uppercase">
+                      Sync State
+                    </div>
+                    <div className="mt-1 text-xs font-medium text-slate-800">
+                      {selectedProduct.downloadState === 'CACHED' && 'Ready for preview'}
+                      {selectedProduct.downloadState === 'DOWNLOADING' &&
+                        'Downloading from Drive...'}
+                      {selectedProduct.downloadState === 'PENDING' &&
+                        'Pending download'}
+                      {selectedProduct.downloadState === 'FAILED' &&
+                        'Download failed'}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </section>

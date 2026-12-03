@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Folder, Search, X } from 'lucide-react';
+import { Folder, KeyRound, Search, X } from 'lucide-react';
 import type { DriveFolderCandidate } from '../types/dracos';
 import {
   listTopLevelDriveFolders,
   searchDriveFolders,
 } from '../lib/driveSync';
+import { getGoogleClientId, setGoogleClientId } from '../lib/googleAuth';
 import { normalizeDriveFolderId } from '../lib/productUtils';
 
 interface DriveFolderModalProps {
@@ -22,6 +23,7 @@ export function DriveFolderModal({
   onClose,
   onConfirmFolder,
 }: DriveFolderModalProps) {
+  const [clientIdInput, setClientIdInput] = useState(() => getGoogleClientId());
   const [inputValue, setInputValue] = useState(initialFolderId);
   const [searchQuery, setSearchQuery] = useState('');
   const [folders, setFolders] = useState<DriveFolderCandidate[]>([]);
@@ -30,6 +32,7 @@ export function DriveFolderModal({
 
   useEffect(() => {
     if (!open) return;
+    setClientIdInput(getGoogleClientId());
     setInputValue(initialFolderId);
     setError(null);
     if (!accessToken) {
@@ -76,8 +79,14 @@ export function DriveFolderModal({
     }
   };
 
+  const handleSaveClientId = () => {
+    setGoogleClientId(clientIdInput);
+    setError(null);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setGoogleClientId(clientIdInput);
     const normalized = normalizeDriveFolderId(inputValue);
     if (!normalized) {
       setError('Paste a valid Google Drive folder URL or folder ID.');
@@ -85,6 +94,9 @@ export function DriveFolderModal({
     }
     onConfirmFolder(normalized);
   };
+
+  const currentOrigin =
+    typeof window !== 'undefined' ? window.location.origin : '';
 
   return (
     <div
@@ -99,7 +111,7 @@ export function DriveFolderModal({
             id="drive-folder-modal-title"
             className="text-lg font-semibold text-slate-900"
           >
-            Select Google Drive Root Folder
+            Google Drive Connection & Root Folder
           </h2>
           <button
             type="button"
@@ -112,6 +124,38 @@ export function DriveFolderModal({
         </div>
 
         <div className="space-y-5 p-6">
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+            <label
+              htmlFor="google-client-id-input"
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+              <span>Google OAuth Web Client ID</span>
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="google-client-id-input"
+                type="text"
+                value={clientIdInput}
+                onChange={(e) => setClientIdInput(e.target.value)}
+                placeholder="303539964074-....apps.googleusercontent.com"
+                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveClientId}
+                className="whitespace-nowrap shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                Save ID
+              </button>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              Create an OAuth 2.0 Web Client ID in Google Cloud Console and add{' '}
+              <span className="font-mono text-slate-700">{currentOrigin}</span>{' '}
+              under Authorized JavaScript origins.
+            </p>
+          </div>
+
           <form onSubmit={handleSubmit} className="space-y-3">
             <label
               htmlFor="drive-folder-input"

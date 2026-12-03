@@ -4,12 +4,12 @@ This project contains both the **Dracos Web App** and the **Dracos Android App**
 
 ## Project Layout
 
-- `src/`, `public/`, `index.html`: **Dracos Web App** (React + TypeScript + Three.js + Firebase Auth + Google Drive API v3)
+- `src/`, `public/`, `index.html`: **Dracos Web App** (React + TypeScript + Three.js + Google Identity Services OAuth + Google Drive API v3)
 - `android/`: **Dracos Android App** (Kotlin + Jetpack Compose + Room + Hilt + WorkManager + Filament 3D)
 
 ## Web App Features
 
-- **Google Drive Sync**: Signs in via Google (`https://www.googleapis.com/auth/drive.readonly`) and crawls your `DRIVE_ROOT_FOLDER_ID` hierarchy, including optional per-category `model.glb` overrides.
+- **Google Drive Sync**: Signs in via Google Identity Services (`https://www.googleapis.com/auth/drive.readonly`, configured via `VITE_GOOGLE_CLIENT_ID` or the Drive Settings modal) and crawls your `DRIVE_ROOT_FOLDER_ID` hierarchy, including optional per-category `model.glb` overrides.
 - **Deterministic Product IDs**: Port of `ProductIdGenerator.kt` (`FOLDER-PREFIX-FILE-HASH`).
 - **Interactive 3D Preview**: Three.js `GLTFLoader` with `cup.glb` 1024×1024 UV-island canvas texture mapping (`TextureMapper`), `shirt.glb`, `generic.glb`, camera presets, and local PNG upload testing.
 
